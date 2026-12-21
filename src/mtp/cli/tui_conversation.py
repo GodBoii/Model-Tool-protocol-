@@ -20,7 +20,7 @@ from .tui_widgets.chat_log import ChatLog, ChatMessage
 from .tui_widgets.spinner_widget import SpinnerWidget
 
 if TYPE_CHECKING:
-    from textual.timer import Timer
+    from asyncio import TimerHandle
     from textual.widget import Widget
     from textual.worker import Worker
 
@@ -44,10 +44,15 @@ class LiveTurn:
     warnings: list[str] = field(default_factory=list)
     steered: list[str] = field(default_factory=list)
     last_render_at: float = 0.0
-    flush_timer: Timer | None = None
+    flush_timer: TimerHandle | None = None
     # User message and banner mounted for this turn, removed or kept on finish.
     widgets: list[Widget] = field(default_factory=list)
     mutated_workspace: bool = False
+
+    def cancel_flush(self) -> None:
+        if self.flush_timer is not None:
+            self.flush_timer.cancel()
+            self.flush_timer = None
 
     def has_output(self) -> bool:
         return bool(self.blocks or self.tool_events or self.tool_details or self.warnings)

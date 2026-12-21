@@ -5,6 +5,7 @@ All LLM calls run in Worker threads; UI never blocks.
 """
 from __future__ import annotations
 
+from asyncio import TimerHandle, get_running_loop
 from dataclasses import dataclass
 import re
 from pathlib import Path
@@ -571,6 +572,8 @@ class MTPApp(App):
         # Ask every running chat to stop so worker threads and Codex
         # subprocesses do not outlive the app, then save what is queued.
         for conv in self._conversations:
+            if conv.live is not None:
+                conv.live.cancel_flush()
             conv.queue.clear()
             self._request_interrupt(conv)
         for pending in self._pending_live_events.values():
@@ -1466,8 +1469,8 @@ class MTPApp(App):
 
     def _reset_live_preview(self, conv: Conversation) -> None:
         live = conv.live
-        if live is not None and live.flush_timer is not None:
-            live.flush_timer.stop()
+        if live is not None:
+            live.cancel_flush()
         conv.live = None
         conv.view.chat_log.clear_live_assistant_message()
 
@@ -1480,17 +1483,24 @@ class MTPApp(App):
         if not force and wait > 0:
             # Throttled: make sure a render still happens once the window ends.
             if live.flush_timer is None:
-                live.flush_timer = self.set_timer(wait, lambda: self._flush_live_preview(conv, live))
+                # An overdue asyncio callback still runs. Dispatch the repaint
+                # through Textual so UI exceptions use its normal handling.
+                def queue_flush() -> None:
+                    self.call_next(self._flush_live_preview, conv, live, handle)
+
+                handle = get_running_loop().call_later(wait, queue_flush)
+                live.flush_timer = handle
             return
-        if live.flush_timer is not None:
-            live.flush_timer.stop()
-            live.flush_timer = None
+        live.cancel_flush()
         live.last_render_at = now
         conv.view.chat_log.set_live_assistant_message(live.message(show_tool_details=self._show_tool_details))
 
-    def _flush_live_preview(self, conv: Conversation, live: LiveTurn) -> None:
+    def _flush_live_preview(self, conv: Conversation, live: LiveTurn, handle: TimerHandle) -> None:
+        # A queued callback can be superseded before Textual dispatches it.
+        if live.flush_timer is not handle:
+            return
         live.flush_timer = None
-        if conv.live is live:
+        if self.is_running and conv.live is live and conv.view.is_attached:
             self._render_live_preview(conv, force=True)
 
     def on_live_event_batch(self, message: LiveEventBatch) -> None:
@@ -1677,9 +1687,7 @@ class MTPApp(App):
         state.last_tool_events = list(result.tool_events)
         state.last_tool_details = list(result.tool_details)
         state.last_warnings = list(result.warnings)
-        if live.flush_timer is not None:
-            live.flush_timer.stop()
-            live.flush_timer = None
+        live.cancel_flush()
         self._complete_pending_turn(conv, state.transcript[-1])
         self._reset_live_preview(conv)
 
