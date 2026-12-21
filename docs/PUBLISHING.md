@@ -1,141 +1,81 @@
 # Publishing MTPX To PyPI
 
-This guide documents the release workflow for the `mtpx` package.
+Use this guide for new MTPX releases. The commands below use 0.1.41 as an
+example. Substitute the version you are releasing in the directory and
+filenames. Do not upload a version that is already on PyPI.
 
-## Release 0.1.41
+## Prepare the release
 
-The remaining implementation phases produce version 0.1.41. Build and verify
-only that version's files, preserving older artifacts:
+1. Update the version in `pyproject.toml` and `src/mtp/__init__.py`.
+2. Update `CHANGELOG.md` and review the optional dependency extras.
+3. Install the build tools: `python -m pip install --upgrade build twine`.
 
-```powershell
+## Build and validate the two distributions
+
+Run these commands from the repository root:
+
+```bash
 python -m build --outdir dist/release-0.1.41
-python -m twine check dist/release-0.1.41/mtpx-0.1.41-py3-none-any.whl dist/release-0.1.41/mtpx-0.1.41.tar.gz
+python -m twine check --strict dist/release-0.1.41/mtpx-0.1.41-py3-none-any.whl dist/release-0.1.41/mtpx-0.1.41.tar.gz
 ```
 
-The release-validation workflow also builds, checks, installs, and uploads
-distributions as GitHub workflow artifacts. It does not publish to PyPI.
-Publication requires project-owned PyPI authentication or configured trusted
-publishing. When that access is available, upload these exact files:
+Use the same two files for testing and upload. Keep older artifacts in their
+own directories and avoid an upload glob such as `dist/*`.
 
-```powershell
-python -m twine upload --non-interactive dist/release-0.1.41/mtpx-0.1.41-py3-none-any.whl dist/release-0.1.41/mtpx-0.1.41.tar.gz
-```
-
-Supply publishing credentials through a hidden token prompt, a temporary process
-environment, or configured trusted publishing. Do not put tokens in source or
-command text.
-
-## Prerequisites
-
-- PyPI account
-- Project ownership for `mtpx` on PyPI
-- Build tools:
+Activate a fresh virtual environment without installing the source checkout,
+then install the wheel and check the CLI:
 
 ```bash
-python -m pip install --upgrade build twine
+python -m pip install dist/release-0.1.41/mtpx-0.1.41-py3-none-any.whl
+python -m pip check
+python -I -c "import mtp; print(mtp.__version__)"
+mtp --help
 ```
 
-## Build
+The [release-validation workflow](../.github/workflows/release-validation.yml)
+builds, checks, and installs distributions. Its GitHub Actions artifacts
+are not published to PyPI.
 
-From repository root:
+## Upload as a maintainer
+
+Leave the wheel-test environment and return to the environment where you ran
+the build and installed Twine. Run the upload from the repository root.
+
+For a manual upload, use a terminal that accepts input. Leave
+`TWINE_NON_INTERACTIVE` unset so that Twine can prompt. Provide the project's
+PyPI API token at the hidden password prompt if requested.
 
 ```bash
-python -m build
+python -m twine upload --repository pypi dist/release-0.1.41/mtpx-0.1.41-py3-none-any.whl dist/release-0.1.41/mtpx-0.1.41.tar.gz
 ```
 
-Artifacts:
-- `dist/*.whl`
-- `dist/*.tar.gz`
+For an optional TestPyPI trial, use `--repository testpypi` instead and use
+a separate TestPyPI token. Do not put tokens in source code or on the command line.
 
-## Validate Distributions
+For automation, add `--non-interactive` only when the publishing environment
+already supplies `TWINE_USERNAME` and `TWINE_PASSWORD` as secrets. For a
+token-free workflow, follow [PyPI's Trusted Publishing guide](https://docs.pypi.org/trusted-publishers/using-a-publisher/);
+the validation workflow does not configure a publisher.
 
-```bash
-python -m twine check dist/*
-```
+## Verify the published package
 
-## Publish To TestPyPI (Recommended First)
-
-```bash
-python -m twine upload --repository testpypi dist/*
-```
-
-Install test package:
+In another fresh virtual environment, install the pinned version from PyPI
+and check that it imports and provides the CLI. The distribution is named
+`mtpx`, while the Python import and CLI are both named `mtp`.
 
 ```bash
-pip install --index-url https://test.pypi.org/simple/ mtpx
-```
-
-## Publish To PyPI
-
-```bash
-python -m twine upload dist/*
-```
-
-After upload:
-
-```bash
-pip install mtpx
-```
-
-## Releasing A New Version
-
-1. Update version in `pyproject.toml`.
-2. Update `CHANGELOG.md`.
-3. Verify optional dependency extras are current and valid.
-4. Rebuild and validate.
-5. Publish with Twine.
-
-Versioning policy uses semantic versioning:
-- Patch: bug fixes
-- Minor: backward-compatible features
-- Major: breaking changes
-
-## Suggested Release Checklist
-
-```bash
-# update pyproject.toml version first
-python -m pytest tests/test_packaging_extras.py
-python -m pip install -e ".[all]"
-python -m build
-python -m twine check dist/*
-python -m twine upload dist/*
-```
-
-Optional git tagging:
-
-```bash
-git tag v0.1.4
-git push origin v0.1.4
+python -m pip install --index-url https://pypi.org/simple "mtpx==0.1.41"
+python -m pip check
+python -I -c "import mtp; print(mtp.__version__)"
+mtp --help
 ```
 
 ## Troubleshooting
 
-- `File already exists`
-  - Version already published. Bump version and rebuild.
-- `403 Forbidden`
-  - Invalid or expired PyPI token.
-- `Invalid distribution`
-  - Remove old artifacts and build again.
-
-## Notes
-
-- Core package import remains `import mtp`.
-- Package name for installation is `mtpx`.
-- Provider SDKs and database drivers are optional and installed separately.
-
-
-# Step 1: Clean old build files
-Remove-Item -Recurse -Force dist, build -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force src\*.egg-info -ErrorAction SilentlyContinue
-
-# Step 2: Build the package
-python -m build
-
-# Step 3: Validate the package
-python -m twine check dist/*
-
-# Step 4: Upload to PyPI
-python -m twine upload dist/release-0.1.41/mtpx-0.1.41-py3-none-any.whl dist/release-0.1.41/mtpx-0.1.41.tar.gz
-
-
-pip install -e .
+- **File already exists:** PyPI does not allow reusing a distribution filename.
+  Check whether the release is already complete; intentionally changed
+  distributions need a new version.
+- **403 Forbidden:** Check that the token matches the target index and has
+  permission to publish this project.
+- **Invalid distribution:** Rebuild and run the strict check again before
+  uploading either file.

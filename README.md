@@ -1,7 +1,7 @@
 # MTPX
 
 [![PyPI version](https://badge.fury.io/py/mtpx.svg)](https://pypi.org/project/mtpx/)
-[![Python 3.11+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 MTPX is a Python SDK and CLI for building agents that can use tools without turning your application into a pile of prompt glue.
@@ -50,6 +50,29 @@ MTPX does not load `.env` automatically. Install `python-dotenv` and call `Agent
 
 ## SDK Quickstart
 
+Try a calculator tool with the base install. No provider package, API key, or
+network connection is needed once MTPX is installed. Save this as
+`calculator_demo.py` and run `python calculator_demo.py` to print `42`.
+
+```python
+import asyncio
+
+from mtp import CalculatorToolkit, ToolCall, ToolRegistry
+
+tools = ToolRegistry()
+tools.register_toolkit_loader("calculator", CalculatorToolkit())
+call = ToolCall(id="demo", name="calculator.add", arguments={"a": 19, "b": 23})
+result = asyncio.run(tools.execute_call(call, prior_results={}))
+if not result.success:
+    raise RuntimeError(result.error)
+print(result.output)
+```
+
+### Run an agent with Groq
+
+Install `mtpx[groq,dotenv]` and set `GROQ_API_KEY` in your shell or in a local
+`.env` before running this example.
+
 ```python
 from mtp import Agent
 from mtp.providers import Groq
@@ -82,7 +105,7 @@ agent.print_response(
 )
 ```
 
-Persistent sessions:
+Persistent sessions with OpenAI (requires `mtpx[openai]` and `OPENAI_API_KEY`):
 
 ```python
 from mtp import Agent, JsonSessionStore
@@ -99,19 +122,24 @@ User-owned sessions must be read with the same `user_id`; this prevents accident
 
 ## CLI Quickstart
 
+These commands work with the base install and no API keys:
+
 ```bash
 mtp --help
 mtp providers list
-mtp doctor
 mtp new my-agent --template minimal
-mtp run my-agent
 ```
 
-Interactive terminal agent:
+To run the scaffold offline, replace `my-agent/app.py` with the calculator
+example above, then run `mtp run my-agent`. The unmodified scaffold uses Groq:
+follow `my-agent/README.md` to install the provider dependencies and set
+`GROQ_API_KEY` before running it.
+
+Interactive Groq terminal agent (requires `GROQ_API_KEY`):
 
 ```bash
 pip install "mtpx[groq,dotenv]"
-mtp tui
+mtp tui --backend groq
 ```
 
 Streamlit Agent OS:
