@@ -165,6 +165,8 @@ def test_rejects_existing_destinations_and_sqlite_sidecars(tmp_path, capsys, app
             target.symlink_to(referent)
         except OSError:
             pytest.skip("environment does not allow creating symlinks")
+        # Windows readlink may include a device-path prefix not in referent.
+        link_target_before = target.readlink()
     else:
         target.with_name(target.name + kind).write_bytes(b"keep sidecar")
     before = _unchanged_file(source)
@@ -180,7 +182,7 @@ def test_rejects_existing_destinations_and_sqlite_sidecars(tmp_path, capsys, app
     elif kind == "directory":
         assert (target / "keep.txt").read_bytes() == b"keep directory contents"
     elif kind in ("existing-link", "dangling-link"):
-        assert target.is_symlink() and target.readlink() == referent
+        assert target.is_symlink() and target.readlink() == link_target_before
         if kind == "existing-link":
             assert referent.read_bytes() == b"keep referent"
         else:
