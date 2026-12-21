@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
+from types import SimpleNamespace
 import io
 import json
 import sys
@@ -15,7 +16,7 @@ from mtp.cli.main import main
 
 
 @contextmanager
-def server_fixture(response, *, status=200):
+def server_fixture(response, *, status=200, release_response=None):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -32,11 +33,17 @@ def server_fixture(response, *, status=200):
             payload_bytes = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             calls.append((self.command, self.path, {k.lower(): v for k, v in self.headers.items()},
                           json.loads(payload_bytes) if payload_bytes else None))
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(response)))
-            self.end_headers()
-            self.wfile.write(response)
+            if release_response is not None and not release_response.wait(5):
+                return
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response)))
+                self.end_headers()
+                self.wfile.write(response)
+            except (BrokenPipeError, ConnectionResetError):
+                if release_response is None:
+                    raise
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = Thread(target=server.serve_forever, daemon=True)
@@ -216,3 +223,73 @@ def test_literal_ipv6_is_supported_without_domain_lookup():
     from mtp.providers.llamacpp_provider import validate_llamacpp_endpoint
 
     assert validate_llamacpp_endpoint("http://[::1]:9931/v1") == "http://[::1]:9931/v1"
+
+
+@pytest.mark.parametrize(("arg", "expected"), [(None, 60), ("120", 120), ("1", 1), ("600", 600)])
+def test_local_chat_timeout_is_forwarded_to_the_sdk(arg, expected, monkeypatch, capsys):
+    from mtp.providers.llamacpp_provider import LlamaCppToolCallingProvider
+
+    seen = []
+    def build(self, api_key, timeout, *, asynchronous):
+        seen.append(timeout)
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setattr(LlamaCppToolCallingProvider, "_build_sdk_client", build)
+    monkeypatch.setattr(LlamaCppToolCallingProvider, "complete_text", lambda self, prompt: "fixture")
+    args = ["local-chat", "--model", "server-alias", "--prompt", "fixture"]
+    if arg is not None:
+        args.extend(["--timeout-seconds", arg])
+    assert main(args) == 0
+    assert seen == [expected]
+    assert capsys.readouterr().out == "fixture\n"
+
+
+@pytest.mark.parametrize("timeout", [0, -1, 601])
+def test_bad_timeout_does_not_construct_an_sdk_client(timeout, monkeypatch, capsys):
+    from mtp.providers.llamacpp_provider import LlamaCppToolCallingProvider
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid timeout must be rejected before SDK construction")
+
+    monkeypatch.setattr(LlamaCppToolCallingProvider, "_build_sdk_client", unexpected)
+    assert main(["local-chat", "--model", "server-alias", "--prompt", "fixture",
+                 "--timeout-seconds", str(timeout)]) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert "1 to 600" in output.err
+
+
+def test_real_sdk_timeout_prints_no_raw_data(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("openai")
+    monkeypatch.setenv("MTP_LLAMA_CPP_API_KEY", "synthetic-key-sentinel")
+    release = Event()
+    with server_fixture(response_fixture(), release_response=release) as (url, calls):
+        try:
+            status = main(["local-chat", "--model", "server-alias", "--base-url", url,
+                           "--prompt", "private-prompt-sentinel", "--timeout-seconds", "1"])
+        finally:
+            release.set()
+    assert status == 1
+    assert len(calls) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert "timed out" in output.err and "--timeout-seconds" in output.err
+    assert "synthetic-key-sentinel" not in output.err and "private-prompt-sentinel" not in output.err
+    assert not list(tmp_path.iterdir())
+
+def test_interrupt_closes_client_without_printing_model_text(monkeypatch, capsys):
+    from mtp.providers.llamacpp_provider import LlamaCppToolCallingProvider
+
+    closed = Event()
+    monkeypatch.setattr(LlamaCppToolCallingProvider, "_build_sdk_client",
+                        lambda *args, **kwargs: SimpleNamespace(close=closed.set))
+
+    def interrupt(self, prompt):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(LlamaCppToolCallingProvider, "complete_text", interrupt)
+    assert main(["local-chat", "--model", "server-alias", "--prompt", "private-prompt-sentinel"]) == 130
+    assert closed.is_set()
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err == "Local chat interrupted.\n"

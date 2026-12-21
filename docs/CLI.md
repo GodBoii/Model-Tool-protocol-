@@ -216,6 +216,12 @@ Use an exact model ID plus either `--prompt TEXT` or `--stdin` (one UTF-8 prompt
 through EOF, 64 KiB max). Text such as `@notes.txt` stays literal. For private
 prompts prefer stdin; text in a shell command can appear in shell history or
 process listings. The default output budget is 256 tokens (`--max-tokens 1..4096`).
+For a slower server, set `--timeout-seconds 120`, for example. The default
+is 60 seconds; the allowed range is 1–600 seconds. This configures the SDK's
+per-operation network timeout, not a total wall-clock deadline or a server
+generation limit. A timeout prints no model text, exits with status 1, and
+does not retry. Ctrl+C exits with status 130. The local server may continue
+processing after the client stops waiting.
 Only a completed assistant text reply is printed. A structured tool request,
 non-text reply, error or token cutoff fails without printing partial output
 or running a tool. Terminal control characters are escaped. This is not the

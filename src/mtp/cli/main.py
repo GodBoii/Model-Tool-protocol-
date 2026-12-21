@@ -365,7 +365,11 @@ def _cmd_codebase_status(args: argparse.Namespace) -> int:
 def _cmd_local_chat(args: argparse.Namespace) -> int:
     from .local_chat import run_local_chat
 
-    return run_local_chat(args)
+    try:
+        return run_local_chat(args)
+    except KeyboardInterrupt:
+        print("Local chat interrupted.", file=sys.stderr)
+        return 130
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -382,6 +386,10 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--stdin", action="store_true", help="Read a single UTF-8 prompt from stdin through EOF (64 KiB max).")
     chat.add_argument("--base-url", metavar="URL", help="Loopback llama-server URL (default: http://127.0.0.1:9931/v1).")
     chat.add_argument("--max-tokens", type=int, default=256, metavar="N", help="Output budget, 1 to 4096 (default: 256).")
+    chat.add_argument(
+        "--timeout-seconds", type=int, default=60, metavar="SECONDS",
+        help="Per-operation network timeout, 1 to 600 seconds (default: 60).",
+    )
     chat.set_defaults(handler=_cmd_local_chat)
 
     new_cmd = sub.add_parser("new", help="Create a new MTP project from a template.")

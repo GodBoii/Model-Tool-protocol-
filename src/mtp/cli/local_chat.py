@@ -36,6 +36,16 @@ def _display(text: str) -> str:
     )
 
 
+def _is_timeout(error: Exception) -> bool:
+    if isinstance(error, TimeoutError):
+        return True
+    try:
+        from openai import APITimeoutError
+    except ImportError:
+        return False
+    return isinstance(error, APITimeoutError)
+
+
 def run_local_chat(args: argparse.Namespace) -> int:
     from ..providers.llamacpp_provider import DEFAULT_LLAMACPP_URL, LLAMACPP_KEY_ENV, validate_llamacpp_endpoint
 
@@ -44,6 +54,9 @@ def run_local_chat(args: argparse.Namespace) -> int:
         return 1
     if not 1 <= args.max_tokens <= 4096:
         print("Choose a token budget from 1 to 4096.", file=sys.stderr)
+        return 1
+    if not 1 <= args.timeout_seconds <= 600:
+        print("Choose a timeout from 1 to 600 seconds.", file=sys.stderr)
         return 1
     try:
         endpoint = validate_llamacpp_endpoint(DEFAULT_LLAMACPP_URL if args.base_url is None else args.base_url)
@@ -68,8 +81,13 @@ def run_local_chat(args: argparse.Namespace) -> int:
     try:
         from ..providers import LlamaCpp
 
-        with closing(LlamaCpp(model=args.model, base_url=endpoint, api_key=os.environ.get(LLAMACPP_KEY_ENV) or None,
-                              max_tokens=args.max_tokens)) as provider:
+        with closing(LlamaCpp(
+            model=args.model,
+            base_url=endpoint,
+            api_key=os.environ.get(LLAMACPP_KEY_ENV) or None,
+            max_tokens=args.max_tokens,
+            timeout_seconds=args.timeout_seconds,
+        )) as provider:
             reply = provider.complete_text(prompt)
     except ImportError:
         print('Install the local provider extra: python -m pip install "mtpx[llamacpp]".', file=sys.stderr)
@@ -77,7 +95,10 @@ def run_local_chat(args: argparse.Namespace) -> int:
     except Exception as exc:
         # Transport exceptions can contain the full body, prompt or credentials.
         status = getattr(exc, "status_code", None)
-        if type(status) is int and 100 <= status < 600:
+        if _is_timeout(exc):
+            print("Local llama-server timed out. Try a higher --timeout-seconds or a lower --max-tokens.",
+                  file=sys.stderr)
+        elif type(status) is int and 100 <= status < 600:
             print(f"Local llama-server returned HTTP {status}; no reply was printed.", file=sys.stderr)
         else:
             print("Local chat failed. Check the server, model and token budget. A complete text-only reply is required.",
