@@ -55,6 +55,8 @@ print(reply)
 | `keep_alive` | `float \| str \| None` | `None` | How long to keep model in memory (e.g., `"5m"`, `300`) |
 | `think` | `bool \| None` | `None` | Enable thinking/reasoning traces (for models that support it) |
 | `client` | `Any \| None` | `None` | Pre-configured `ollama.Client` instance |
+| `async_client` | `Any \| None` | `None` | Caller-managed `ollama.AsyncClient` instance |
+| `native_async` | `bool` | `False` | Build an owned native async client when `async_client` is not supplied |
 
 ## Capabilities
 
@@ -66,7 +68,7 @@ print(reply)
 | Streaming | Yes (both `stream_next_action` and `finalize_stream`) |
 | Usage metrics | Rich |
 | Reasoning metadata | Yes (when `think=True`) |
-| Native async | No (uses thread fallback) |
+| Native async | Opt-in; otherwise uses the blocking SDK fallback |
 
 ## Recommended Models
 
@@ -101,6 +103,43 @@ for event in agent.run_loop_events(
 ):
     print(event)
 ```
+
+## Native async
+
+Use an already-running Ollama server and an installed local model. Native async
+uses the official SDK's async transport instead of reading the response in a
+worker thread.
+
+```python
+from contextlib import aclosing
+
+from mtp import Agent
+from mtp.providers import Ollama
+
+async def ask(prompt):
+    provider = Ollama(
+        model="qwen3:1.7b", host="http://127.0.0.1:11434", native_async=True,
+    )
+    try:
+        agent = Agent(provider=provider, tools=Agent.ToolRegistry())
+        async with aclosing(agent.arun_events(prompt)) as events:
+            async for event in events:
+                if event["type"] == "text_chunk":
+                    print(event["chunk"], end="", flush=True)
+    finally:
+        await provider.aclose()
+```
+
+Owned native mode requires an SDK with public `AsyncClient.close()` (verified
+with ollama-python 0.6.5). Alternatively pass `async_client=` and close that
+client yourself; MTPX only closes streams opened for its requests. Native
+mode is async-only unless you also provide a synchronous `client=`. Without
+either native option, the existing synchronous and async fallback paths
+still work unmodified at the API level.
+
+Cancelling a native read or explicitly closing its event stream releases the
+client-side response; the adapter does not retry via its blocking path. This
+does not guarantee that server-side generation stops.
 
 ## Full Example
 
