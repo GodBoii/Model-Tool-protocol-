@@ -59,13 +59,7 @@ def _cmd_new(args: argparse.Namespace) -> int:
     print("Files:")
     for file_path in result.written_files:
         print(f"- {file_path.relative_to(result.project_dir)}")
-    print("\nNext steps:")
-    print(f"1. cd {result.project_dir}")
-    print("2. python -m venv .venv")
-    print("3. .venv\\Scripts\\activate")
-    print("4. pip install -e .[groq]")
-    print("5. copy .env.example .env and set API keys")
-    print("6. mtp run")
+    print(f"\nSee {result.project_dir / 'README.md'} to set up and run this template.")
     return 0
 
 
