@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
+import json
 import os
 import sys
+from time import perf_counter
 import unicodedata
 
 _MAX_PROMPT_BYTES = 64 * 1024
@@ -78,6 +80,7 @@ def run_local_chat(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 1
 
+    report = None
     try:
         from ..providers import LlamaCpp
 
@@ -88,7 +91,15 @@ def run_local_chat(args: argparse.Namespace) -> int:
             max_tokens=args.max_tokens,
             timeout_seconds=args.timeout_seconds,
         )) as provider:
-            reply = provider.complete_text(prompt)
+            if args.timings:
+                started = perf_counter()
+                reply, server_timings = provider.complete_text_with_timings(prompt)
+                report = {
+                    "client_elapsed_ms": round((perf_counter() - started) * 1000, 3),
+                    "server": server_timings,
+                }
+            else:
+                reply = provider.complete_text(prompt)
     except ImportError:
         print('Install the local provider extra: python -m pip install "mtpx[llamacpp]".', file=sys.stderr)
         return 1
@@ -105,4 +116,6 @@ def run_local_chat(args: argparse.Namespace) -> int:
                   file=sys.stderr)
         return 1
     print(_display(reply))
+    if report is not None:
+        print(json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False), file=sys.stderr)
     return 0

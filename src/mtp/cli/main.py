@@ -390,6 +390,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout-seconds", type=int, default=60, metavar="SECONDS",
         help="Per-operation network timeout, 1 to 600 seconds (default: 60).",
     )
+    chat.add_argument("--timings", action="store_true",
+                      help="Print one JSON timing summary to stderr after a successful reply.")
     chat.set_defaults(handler=_cmd_local_chat)
 
     new_cmd = sub.add_parser("new", help="Create a new MTP project from a template.")

@@ -259,14 +259,16 @@ def test_bad_timeout_does_not_construct_an_sdk_client(timeout, monkeypatch, caps
     assert "1 to 600" in output.err
 
 
-def test_real_sdk_timeout_prints_no_raw_data(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("timings", [False, True])
+def test_real_sdk_timeout_prints_no_raw_data(tmp_path, monkeypatch, capsys, timings):
     pytest.importorskip("openai")
     monkeypatch.setenv("MTP_LLAMA_CPP_API_KEY", "synthetic-key-sentinel")
     release = Event()
     with server_fixture(response_fixture(), release_response=release) as (url, calls):
         try:
-            status = main(["local-chat", "--model", "server-alias", "--base-url", url,
-                           "--prompt", "private-prompt-sentinel", "--timeout-seconds", "1"])
+            args = ["local-chat", "--model", "server-alias", "--base-url", url,
+                    "--prompt", "private-prompt-sentinel", "--timeout-seconds", "1"]
+            status = main(args + (["--timings"] if timings else []))
         finally:
             release.set()
     assert status == 1
@@ -274,10 +276,12 @@ def test_real_sdk_timeout_prints_no_raw_data(tmp_path, monkeypatch, capsys):
     output = capsys.readouterr()
     assert not output.out
     assert "timed out" in output.err and "--timeout-seconds" in output.err
+    assert "client_elapsed_ms" not in output.err
     assert "synthetic-key-sentinel" not in output.err and "private-prompt-sentinel" not in output.err
     assert not list(tmp_path.iterdir())
 
-def test_interrupt_closes_client_without_printing_model_text(monkeypatch, capsys):
+@pytest.mark.parametrize("timings", [False, True])
+def test_interrupt_closes_client_without_printing_model_text(monkeypatch, capsys, timings):
     from mtp.providers.llamacpp_provider import LlamaCppToolCallingProvider
 
     closed = Event()
@@ -288,8 +292,76 @@ def test_interrupt_closes_client_without_printing_model_text(monkeypatch, capsys
         raise KeyboardInterrupt
 
     monkeypatch.setattr(LlamaCppToolCallingProvider, "complete_text", interrupt)
-    assert main(["local-chat", "--model", "server-alias", "--prompt", "private-prompt-sentinel"]) == 130
+    monkeypatch.setattr(LlamaCppToolCallingProvider, "complete_text_with_timings", interrupt)
+    args = ["local-chat", "--model", "server-alias", "--prompt", "private-prompt-sentinel"]
+    assert main(args + (["--timings"] if timings else [])) == 130
     assert closed.is_set()
     output = capsys.readouterr()
     assert not output.out
     assert output.err == "Local chat interrupted.\n"
+
+
+def test_opt_in_timings_use_only_supported_fields_and_leave_stdout_unchanged(capsys):
+    pytest.importorskip("openai")
+    payload = json.loads(response_fixture())
+    payload["timings"] = {
+        "prompt_n": 10, "cache_n": 0, "prompt_ms": 25.1259, "prompt_per_second": 398.2,
+        "predicted_n": 12, "predicted_ms": 125.0, "predicted_per_second": 96,
+        "model_path": "PRIVATE_SERVER_PATH", "prompt": "PRIVATE_RAW_PROMPT",
+    }
+    with server_fixture(json.dumps(payload).encode()) as (url, calls):
+        args = ["local-chat", "--model", "server-alias", "--base-url", url, "--prompt", "test text"]
+        assert main(args) == 0
+        default_output = capsys.readouterr()
+        assert default_output.out == "visible response\n" and not default_output.err
+        assert len(calls) == 1
+        assert main(args + ["--timings"]) == 0
+    output = capsys.readouterr()
+    assert output.out == "visible response\n"
+    assert len(output.err.splitlines()) == 1
+    summary = json.loads(output.err)
+    assert summary.keys() == {"client_elapsed_ms", "server"}
+    assert summary["client_elapsed_ms"] >= 0
+    assert summary["server"] == {
+        "prefill_tokens": 10, "cached_prompt_tokens": 0, "prefill_ms": 25.126,
+        "prefill_tokens_per_second": 398.2, "decode_tokens": 12, "decode_ms": 125,
+        "decode_tokens_per_second": 96,
+    }
+    assert "PRIVATE" not in output.err and "visible response" not in output.err
+    assert len(calls) == 2 and calls[0][3] == calls[1][3]
+    assert "timings" not in calls[0][3]
+
+
+@pytest.mark.parametrize("timings", [
+    None, {"predicted_ms": -1, "prompt_n": True, "predicted_per_second": "test",
+           "cache_n": 10**26, "prompt_ms": {"prompt": "private"}},
+    "third-party non-dict data",
+])
+def test_missing_or_malformed_server_timings_do_not_prevent_chat(capsys, timings):
+    pytest.importorskip("openai")
+    payload = json.loads(response_fixture())
+    if timings is not None:
+        payload["timings"] = timings
+    with server_fixture(json.dumps(payload).encode()) as (url, calls):
+        args = ["local-chat", "--model", "server-alias", "--base-url", url, "--prompt", "test text"]
+        assert main(args+["--timings"]) == 0
+        output = capsys.readouterr()
+        assert output.out == "visible response\n"
+        assert json.loads(output.err)["server"] is None
+        assert main(args) == 0
+        output = capsys.readouterr()
+        assert output.out == "visible response\n" and not output.err
+    assert len(calls) == 2
+
+
+def test_no_timing_line_on_incomplete_reply_even_if_metadata_exists(capsys):
+    pytest.importorskip("openai")
+    payload = json.loads(response_fixture())
+    payload["timings"] = {"predicted_n": 10}
+    payload["choices"][0]["finish_reason"] = "length"
+    with server_fixture(json.dumps(payload).encode()) as (url, _):
+        assert main(["local-chat", "--model", "server-alias", "--base-url", url,
+                     "--prompt", "test text", "--timings"]) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert "client_elapsed_ms" not in output.err and "decode_tokens" not in output.err

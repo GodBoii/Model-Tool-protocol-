@@ -10,6 +10,36 @@ from .compatible_provider import OpenAICompatibleToolCallingProvider, read_value
 DEFAULT_LLAMACPP_URL = "http://127.0.0.1:9931/v1"
 LLAMACPP_KEY_ENV = "MTP_LLAMA_CPP_API_KEY"
 
+_TOKEN_COUNTS = {
+    "prompt_n": "prefill_tokens",
+    "cache_n": "cached_prompt_tokens",
+    "predicted_n": "decode_tokens",
+}
+_TIMING_MEASUREMENTS = {
+    "prompt_ms": "prefill_ms",
+    "prompt_per_second": "prefill_tokens_per_second",
+    "predicted_ms": "decode_ms",
+    "predicted_per_second": "decode_tokens_per_second",
+}
+
+
+def _text_timings(raw: Any) -> dict[str, int | float] | None:
+    if not isinstance(raw, dict):
+        return None
+    result: dict[str, int | float] = {}
+    # Keep only bounded numeric fields. In particular, do not echo opaque
+    # server data and do not turn missing measurements into zeroes.
+    limit = 2**31 - 1
+    for key, name in _TOKEN_COUNTS.items():
+        value = raw.get(key)
+        if type(value) is int and 0 <= value <= limit:
+            result[name] = value
+    for key, name in _TIMING_MEASUREMENTS.items():
+        value = raw.get(key)
+        if type(value) in (int, float) and 0 <= value <= limit:
+            result[name] = round(value, 3)
+    return result or None
+
 
 def validate_llamacpp_endpoint(url: str) -> str:
     url = validate_endpoint(url)
@@ -81,6 +111,15 @@ class LlamaCppToolCallingProvider(OpenAICompatibleToolCallingProvider):
 
     def complete_text(self, prompt: str) -> str:
         """Return one completed text reply without accepting or interpreting tool calls."""
+        text, _ = self._complete_text_reply(prompt)
+        return text
+
+    def complete_text_with_timings(self, prompt: str) -> tuple[str, dict[str, int | float] | None]:
+        """Return a completed reply and optional numeric llama-server timings."""
+        text, response = self._complete_text_reply(prompt)
+        return text, _text_timings(read_value(response, "timings"))
+
+    def _complete_text_reply(self, prompt: str) -> tuple[str, Any]:
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("A nonempty text prompt is required.")
         request = self._request([{"role": "user", "content": prompt}], [])
@@ -94,7 +133,7 @@ class LlamaCppToolCallingProvider(OpenAICompatibleToolCallingProvider):
                 or read_value(message, "function_call") or read_value(message, "audio")
                 or not isinstance(text, str) or not text.strip()):
             raise ValueError("llama-server returned a non-text or tool reply.")
-        return text
+        return text, response
 
     def _request(self, messages, tools, *, stream=False):
         request = super()._request(messages, tools, stream=stream)

@@ -227,6 +227,18 @@ non-text reply, error or token cutoff fails without printing partial output
 or running a tool. Terminal control characters are escaped. This is not the
 agent TUI and not a multi-turn conversation.
 
+Use `--timings` to print a single JSON object to stderr after a successful
+reply; stdout stays text-only. `client_elapsed_ms` measures the client-side
+request and reply parsing, not time to first token. The `server` object
+contains numeric measurements reported by
+[llama-server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md):
+`prefill_tokens`, `cached_prompt_tokens`, `prefill_ms`,
+`prefill_tokens_per_second`, `decode_tokens`, `decode_ms`, and
+`decode_tokens_per_second`, when available. Missing or invalid fields are
+omitted; `server` is `null` when no supported measurements are available.
+The flag does not make an extra request or save the output. No timing object
+is printed on a failed or incomplete reply.
+
 ## `mtp codebase memory`
 
 Enable or disable project codebase memory and indexing.
