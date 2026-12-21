@@ -117,7 +117,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     items = run_doctor(provider_filter=provider_filter, session_db=args.session_db)
     rows = [[row.name, row.status, row.detail] for row in items]
     _print_table(["check", "status", "detail"], rows)
-    has_warn = any(row.status != "OK" for row in items)
+    has_warn = any(row.status == "WARN" for row in items)
     return 1 if has_warn else 0
 
 

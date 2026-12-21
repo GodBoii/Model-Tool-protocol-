@@ -67,6 +67,21 @@ def test_provider_listing_and_unknown_doctor_filter(capsys):
     assert main(["doctor", "--provider", "does-not-exist"]) == 1
 
 
+@pytest.mark.parametrize("sdk_available,exit_code", [(True, 0), (False, 1)])
+def test_doctor_distinguishes_info_and_warnings(tmp_path, monkeypatch, capsys, sdk_available, exit_code):
+    from mtp.cli import doctor
+    from mtp.cli.providers import ProviderInfo
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(doctor, "_check_dotenv", lambda: doctor.DoctorItem("dotenv", "OK", "test fixture"))
+    monkeypatch.setattr(ProviderInfo, "sdk_installed", lambda self: sdk_available)
+
+    assert main(["doctor", "--provider", "llama.cpp", "--session-db", str(tmp_path)]) == exit_code
+    result = capsys.readouterr().out
+    assert "llamacpp.credentials" in result and "INFO" in result
+    assert ("WARN" in result) is not sdk_available
+
+
 def test_doctor_recognizes_saved_key_without_revealing_it(tmp_path, monkeypatch, capsys):
     from mtp.cli.tui_settings import set_provider_api_key
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
