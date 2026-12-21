@@ -211,7 +211,7 @@ def _ollama_builder(model: str, api_key: str | None, base_url: str | None, provi
         model=model,
         host=host,
         api_key=api_key,  # Optional for cloud deployments
-        think=True,
+        # Ollama rejects forced thinking on models without that capability.
         options={"temperature": 0},
     )
 

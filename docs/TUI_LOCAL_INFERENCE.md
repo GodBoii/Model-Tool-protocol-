@@ -196,7 +196,11 @@ cache(input/write/create/read)=100/50/25/75
 
 ### Enabling Thinking Tokens
 
-Thinking tokens are automatically enabled for supported Ollama models. No configuration needed!
+The TUI leaves thinking at the Ollama server's default for the selected model.
+It displays reasoning when the server returns it and the installed Ollama SDK
+can read it. Models that do not support thinking are not asked to enable it.
+Python applications can still set `Ollama(think=True)` or `Ollama(think=False)`
+when using an SDK and model that support that option.
 
 **To verify thinking token support**:
 ```bash
