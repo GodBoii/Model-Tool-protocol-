@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from contextlib import aclosing
 from typing import Any
 
 from ..agent import AgentAction, ProviderAdapter
@@ -355,10 +356,11 @@ class GroqToolCallingProvider(ProviderAdapter):
         if self._native_adapter is None:
             from ..async_stream import async_from_sync
 
-            async for chunk in async_from_sync(
-                lambda: self.finalize_stream(messages, tool_results)
-            ):
-                yield chunk
+            async with aclosing(
+                async_from_sync(lambda: self.finalize_stream(messages, tool_results))
+            ) as stream:
+                async for chunk in stream:
+                    yield chunk
             return
         iterator = self._native_adapter.afinalize_stream(messages, tool_results)
         try:

@@ -10,6 +10,7 @@ import math
 import os
 import re
 from collections.abc import Iterator
+from contextlib import aclosing
 from typing import Any
 
 from ..agent import AgentAction, ProviderAdapter
@@ -526,10 +527,11 @@ class BedrockConverseToolCallingProvider(ProviderAdapter):
     async def astream_next_action(
         self, messages: list[dict[str, Any]], tools: list[ToolSpec]
     ):
-        async for item in async_from_sync(
-            lambda: self.stream_next_action(messages, tools)
-        ):
-            yield item
+        async with aclosing(
+            async_from_sync(lambda: self.stream_next_action(messages, tools))
+        ) as stream:
+            async for item in stream:
+                yield item
 
     def finalize(
         self, messages: list[dict[str, Any]], tool_results: list[ToolResult]
@@ -561,10 +563,11 @@ class BedrockConverseToolCallingProvider(ProviderAdapter):
     async def afinalize_stream(
         self, messages: list[dict[str, Any]], tool_results: list[ToolResult]
     ):
-        async for item in async_from_sync(
-            lambda: self.finalize_stream(messages, tool_results)
-        ):
-            yield item
+        async with aclosing(
+            async_from_sync(lambda: self.finalize_stream(messages, tool_results))
+        ) as stream:
+            async for item in stream:
+                yield item
 
     def capabilities(self) -> ProviderCapabilities:
         return ProviderCapabilities(

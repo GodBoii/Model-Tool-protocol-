@@ -42,6 +42,11 @@ When ending event consumption early, close the stream explicitly: use
 consumed was `run_started`. You can still retrieve queued steering with
 `take_unapplied_steering(run_id)`.
 
+Adapters that use a blocking SDK from async code close the underlying stream
+when the consumer closes it. If a task is cancelled during a blocking SDK
+call, MTPX cannot interrupt that call. The worker closes the stream after
+the call returns, without waiting to close it on the cancelling task.
+
 ## Summarizing model usage
 
 Use a fresh `RunUsageSummary` for each run. Feed each event once from

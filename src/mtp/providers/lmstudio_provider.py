@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Iterator
+from contextlib import aclosing
 from typing import Any
 
 from ..async_stream import async_from_sync
@@ -339,8 +340,11 @@ class LMStudioToolCallingProvider(ProviderAdapter):
         return await asyncio.to_thread(self.next_action, messages, tools)
 
     async def astream_next_action(self, messages: list[dict[str, Any]], tools: list[ToolSpec]) -> Any:
-        async for chunk in async_from_sync(lambda: self.stream_next_action(messages, tools)):
-            yield chunk
+        async with aclosing(
+            async_from_sync(lambda: self.stream_next_action(messages, tools))
+        ) as stream:
+            async for chunk in stream:
+                yield chunk
 
     async def afinalize(self, messages: list[dict[str, Any]], tool_results: list[ToolResult]) -> str:
         return await asyncio.to_thread(self.finalize, messages, tool_results)

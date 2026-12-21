@@ -9,6 +9,7 @@ import json
 import mimetypes
 import unicodedata
 from collections.abc import Iterator
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -442,10 +443,11 @@ class OpenAIResponsesToolCallingProvider(OpenAICompatibleToolCallingProvider):
 
     async def astream_next_action(self, messages, tools):
         if self._async_client is None:
-            async for item in async_from_sync(
-                lambda: self.stream_next_action(messages, tools)
-            ):
-                yield item
+            async with aclosing(
+                async_from_sync(lambda: self.stream_next_action(messages, tools))
+            ) as stream:
+                async for item in stream:
+                    yield item
             return
         stream = await self._async_client.responses.create(
             **self._request(messages, tools, stream=True)
