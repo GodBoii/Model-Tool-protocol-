@@ -288,7 +288,10 @@ do not create, lock, or change the store. Missing or malformed stores return
 a nonzero exit status.
 
 Both commands show only session IDs, UTC creation and update timestamps, and
-message and run counts. Missing or invalid timestamps are shown as `-`
+message and run counts. New TUI sessions save creation time with a UTC offset.
+Older timestamps without an offset are still interpreted as UTC for
+compatibility; the original local timezone cannot be recovered from the
+stored timestamp. Missing or invalid timestamps are shown as `-`
 (`null` in JSON). The output excludes transcripts, run contents, arbitrary
 metadata, provider settings, and user IDs. `list --json` returns an array
 and `show --json` returns one object. Use a full ID when a short ID matches

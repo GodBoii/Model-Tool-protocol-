@@ -32,8 +32,8 @@ def _timestamp(raw: object) -> str | None:
     if not isinstance(raw, str):
         return None
     try:
-        # Normalize timezone for reliable creation/update sorting. Legacy naive
-        # timestamps are UTC, as written by JsonSessionStore.
+        # Preserve the historical UTC assumption for timestamps without an
+        # offset. A legacy record may not carry its original local timezone.
         value = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         if value.tzinfo is None:
             value = value.replace(tzinfo=timezone.utc)

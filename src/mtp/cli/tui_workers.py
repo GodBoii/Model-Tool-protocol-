@@ -82,9 +82,11 @@ def write_session_snapshot(snapshot: SessionSnapshot) -> None:
         metadata=metadata,
         messages=list(existing.messages) if existing else [],
         runs=list(existing.runs) if existing else [],
-        created_at=existing.created_at if existing else now_label(),
-        updated_at=existing.updated_at if existing else now_label(),
     )
+    # New records use SessionRecord's UTC defaults, not local display labels.
+    if existing is not None:
+        record.created_at = existing.created_at
+        record.updated_at = existing.updated_at
     store.upsert_session(record)
 
 
