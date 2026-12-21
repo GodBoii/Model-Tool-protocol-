@@ -14,8 +14,16 @@ When you configure a `session_store` and pass a `session_id` at runtime:
 Core classes:
 - `SessionStore` (protocol/interface)
 - `JsonSessionStore`
+- `SQLiteSessionStore`
 - `PostgresSessionStore`
 - `MySQLSessionStore`
+
+A session keeps its first nonempty `created_at` across updates, including
+when you pass a new `SessionRecord` for the same ID. For new records or legacy
+JSON/PostgreSQL/MySQL rows without a creation timestamp, the store uses the
+supplied creation time, or the current UTC time if none was supplied.
+`updated_at` is refreshed on each write. This does not merge concurrent
+updates to the session history.
 
 ## Stored data model
 
@@ -73,6 +81,43 @@ The MTP TUI uses centralized JSON storage by default:
   - Sessions persist even if project directories are deleted
 - **Session Metadata**: Includes working directory (`cwd`) for directory-based grouping
 - **Auto-Generated Titles**: Session titles automatically created from first user message
+
+## SQLite store (local applications)
+
+Use a dedicated SQLite file when you want local persistence without a server.
+It uses Python's built-in [`sqlite3` module](https://docs.python.org/3/library/sqlite3.html)
+with [SQLite 3.24 or newer](https://sqlite.org/lang_upsert.html). No MTPX extra
+is required.
+
+```python
+from mtp import Agent, SQLiteSessionStore
+
+store = SQLiteSessionStore(db_path="var/agent-sessions.sqlite3")
+agent = Agent(provider=provider, tools=tools, session_store=store)
+agent.run("Remember: project codename is Atlas.", session_id="chat-1", user_id="u1")
+```
+
+Supply a **file path**, not a directory or `:memory:`. Give the store its own
+path; it creates missing parent directories and a new file, or reopens its own
+recognized database. It does not convert JSON or adopt other SQLite files.
+The TUI's JSON storage is unchanged. New file creation is atomic on supported
+local filesystems and requires hard-link support on POSIX.
+
+Session IDs are unique within the file. As with the other stores, reads of a
+named user's session require that user ID; ownerless records can be read
+without a user ID. This is a lookup filter, not access control. Use application
+authorization and private filesystem permissions for the database and its
+journal files.
+
+Each upsert atomically replaces one record, retaining the original creation
+timestamp. Every operation closes its own connection. SQLite serializes
+writers and may wait up to `timeout_seconds` (default 5) on a busy lock.
+Concurrent agent runs that load and then save the **same** session can
+overwrite each other's updates; this store does not merge histories or lock
+an entire agent run. Use a local filesystem, and consider a server-backed store for distributed deployments.
+
+For read-only summaries of a closed database, see
+[`mtp sessions list/show --sqlite FILE`](CLI.md#inspect-sqlite-sessions).
 
 ## PostgreSQL store
 

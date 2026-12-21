@@ -11,7 +11,7 @@ import pytest
 
 from mtp.agent import Agent
 from mtp.protocol import ToolSpec
-from mtp.providers import DashScope, DeepInfra, HuggingFace, OpenAIResponses
+from mtp.providers import DashScope, DeepInfra, DigitalOcean, HuggingFace, NvidiaNim, OpenAIResponses
 from mtp.runtime import ToolRegistry
 
 pytestmark = pytest.mark.integration
@@ -89,7 +89,7 @@ def completion(output, *, responses, call, model):
     }
 
 
-@pytest.mark.parametrize("cls", [HuggingFace, DeepInfra, DashScope, OpenAIResponses])
+@pytest.mark.parametrize("cls", [HuggingFace, DeepInfra, DashScope, NvidiaNim, DigitalOcean, OpenAIResponses])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("max_rounds", [1, 2])
 def test_real_sdk_native_round_trip(cls, stream, max_rounds):
@@ -201,7 +201,7 @@ def test_real_sdk_native_round_trip(cls, stream, max_rounds):
         api_key="synthetic-key", base_url=url, max_retries=0, timeout=3
     )
     try:
-        provider = cls(client=client, base_url=url)
+        provider = cls(client=client) if cls in {NvidiaNim, DigitalOcean} else cls(client=client, base_url=url)
         registry = ToolRegistry()
         registry.register_tool(
             ToolSpec(
@@ -240,6 +240,14 @@ def test_real_sdk_native_round_trip(cls, stream, max_rounds):
             "/responses" if responses else "/chat/completions"
         )
         assert len(requests) == 2
+        if cls is DigitalOcean:
+            assert all(payload["model"] == "qwen3.8-max" for _, payload in requests)
+            if stream:
+                assert all(payload["stream_options"] == {"include_usage": True} for _, payload in requests)
+        if cls is NvidiaNim:
+            assert all(payload["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b" for _, payload in requests)
+            assert all(payload.get("stream") is stream for _, payload in requests)
+            assert all("stream_options" not in payload for _, payload in requests)
         replay = requests[1][1].get("input", requests[1][1].get("messages"))
         if responses:
             assert any(i.get("encrypted_content") == "wire-encrypted" for i in replay)
@@ -257,3 +265,70 @@ def test_real_sdk_native_round_trip(cls, stream, max_rounds):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+@pytest.mark.parametrize("native_async", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+def test_nvidia_pending_response_is_not_a_completed_run(native_async, stream):
+    openai = pytest.importorskip("openai")
+    requests = []
+    pending = b'{"requestId":"synthetic-pending-id"}'
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append(("POST", self.path))
+            self.send_response(202)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(pending)))
+            self.end_headers()
+            self.wfile.write(pending)
+
+        def do_GET(self):
+            requests.append(("GET", self.path))
+            self.send_response(405)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    events = []
+    expected = "without a finish marker" if stream else "no response choices"
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}/v1"
+        try:
+            if native_async:
+                async def collect():
+                    async with openai.AsyncOpenAI(
+                        api_key="synthetic-key", base_url=url, timeout=3
+                    ) as client:
+                        agent = Agent(provider=NvidiaNim(async_client=client), tools=ToolRegistry())
+                        if stream:
+                            async for event in agent.arun_loop_events("fixture"):
+                                events.append(event)
+                        else:
+                            await agent.arun_output("fixture")
+
+                with pytest.raises(ValueError, match=expected) as error:
+                    asyncio.run(collect())
+            else:
+                with openai.OpenAI(api_key="synthetic-key", base_url=url, timeout=3) as client:
+                    agent = Agent(provider=NvidiaNim(client=client), tools=ToolRegistry())
+                    with pytest.raises(ValueError, match=expected) as error:
+                        if stream:
+                            for event in agent.run_loop_events("fixture"):
+                                events.append(event)
+                        else:
+                            agent.run_output("fixture")
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+    assert requests == [("POST", "/v1/chat/completions")]
+    assert "synthetic-pending-id" not in str(error.value)
+    if stream:
+        assert events[-1]["type"] == "run_failed"
+        assert not any(event["type"] in {"run_completed", "text_chunk"} for event in events)

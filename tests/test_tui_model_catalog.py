@@ -28,7 +28,11 @@ def test_provider_metadata_shapes(provider, payload, expected):
     assert catalog._model_ids(provider, payload) == expected
 
 
-def test_http_request_is_get_without_secret_in_url(monkeypatch):
+@pytest.mark.parametrize(("provider", "endpoint"), [
+    ("groq", "https://api.groq.com/openai/v1/models"),
+    ("digitalocean", "https://inference.do-ai.run/v1/models"),
+])
+def test_http_request_is_get_without_secret_in_url(monkeypatch, provider, endpoint):
     seen = []
     class Response:
         def __enter__(self): return self
@@ -38,10 +42,11 @@ def test_http_request_is_get_without_secret_in_url(monkeypatch):
         def open(self, request, timeout):
             seen.append(request)
             return Response()
-    monkeypatch.setattr(catalog, "build_opener", lambda *args: Opener())
+    monkeypatch.setattr("mtp.cli.catalog_http.build_opener", lambda *args: Opener())
     payload = {"providers": {}}
-    set_provider_api_key(payload, "groq", "test-secret-never-live")
-    result = catalog.discover_provider_models("groq", payload)
+    set_provider_api_key(payload, provider, "test-secret-never-live")
+    result = catalog.discover_provider_models(provider, payload)
+    assert seen[0].full_url == endpoint
     assert result.models == ("fixture-model",)
     assert seen[0].get_method() == "GET" and seen[0].data is None
     assert "test-secret" not in seen[0].full_url

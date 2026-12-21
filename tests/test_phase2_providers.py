@@ -16,7 +16,9 @@ from mtp.protocol import ToolSpec
 from mtp.providers import (
     DashScope,
     DeepInfra,
+    DigitalOcean,
     HuggingFace,
+    NvidiaNim,
     OpenAICompatible,
     OpenAIResponses,
 )
@@ -556,3 +558,66 @@ def test_cli_registration_and_tui_constructor(provider, alias, env):
     )
     assert instance.model == "fixture-model" and instance.provider_name == provider
     instance._client.close()
+
+
+def test_nvidia_nim_public_cli_and_environment(monkeypatch, capsys):
+    pytest.importorskip("openai")
+    from mtp.cli.main import main
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nim-test-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "not-for-nim")
+    assert main(["providers", "list"]) == 0
+    output = capsys.readouterr().out
+    assert "nvidia_nim" in output and "NVIDIA_API_KEY" in output
+    assert "nim-test-key" not in output
+    args = build_parser().parse_args(["tui", "--backend", "nvidia_nim"])
+    provider = build_tui_provider(ProviderSelection(args.backend, "owner/model", None))
+    try:
+        assert isinstance(provider, NvidiaNim)
+        assert provider.model == "owner/model"
+        assert str(provider._client.base_url) == "https://integrate.api.nvidia.com/v1/"
+        assert provider._client.api_key == "nim-test-key"
+    finally:
+        asyncio.run(provider.aclose())
+
+
+def test_digitalocean_public_cli_and_scoped_environment(monkeypatch, capsys):
+    pytest.importorskip("openai")
+    from mtp.cli.main import main
+
+    monkeypatch.setenv("DIGITALOCEAN_MODEL_ACCESS_KEY", "model-test-key")
+    monkeypatch.setenv("DIGITALOCEAN_TOKEN", "unused-control-plane-key")
+    assert main(["providers", "list"]) == 0
+    output = capsys.readouterr().out
+    assert "digitalocean" in output and "DIGITALOCEAN_MODEL_ACCESS_KEY" in output
+    assert "model-test-key" not in output
+    args = build_parser().parse_args(["tui", "--backend", "digitalocean"])
+    provider = build_tui_provider(ProviderSelection(args.backend, "fixture-model", None))
+    try:
+        assert isinstance(provider, DigitalOcean)
+        assert provider.model == "fixture-model"
+        assert str(provider._client.base_url) == "https://inference.do-ai.run/v1/"
+        assert provider._client.api_key == "model-test-key"
+    finally:
+        asyncio.run(provider.aclose())
+
+
+def test_digitalocean_defaults_to_a_supported_chat_model():
+    # DigitalOcean's model inventory lists Chat Completions + tool calling for
+    # Qwen3.8-Max. Its model support policy marks Llama 3.3 70B deprecated.
+    assert DigitalOcean(client=object()).model == "qwen3.8-max"
+    assert DigitalOcean(model="custom-model", client=object()).model == "custom-model"
+
+
+def test_nvidia_nim_sync_explicitly_disables_streaming():
+    calls = []
+
+    def create(**request):
+        calls.append(request)
+        return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    provider = NvidiaNim(client=NS(chat=NS(completions=NS(create=create))))
+    provider.next_action([{"role": "user", "content": "say ok"}], [])
+    # Some NIM routes default to streaming when this flag is omitted.
+    assert calls[0].get("stream") is False
+    assert calls[0]["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"

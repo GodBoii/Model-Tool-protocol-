@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import streamlit as st
 
-from mtp import Agent
+from mtp import Agent, RunUsageSummary
 from mtp.streaming import merge_stream_text as _merge_stream_text
 from mtp.cli.providers import get_provider, list_providers
 from mtp.cli.tui_provider_factory import ProviderSelection, build_tui_provider, normalize_tui_provider
@@ -98,19 +98,7 @@ class RunViewState:
     tool_order: list[str] = field(default_factory=list)
     tool_events: list[dict[str, Any]] = field(default_factory=list)
     event_log: list[str] = field(default_factory=list)
-    totals: dict[str, int] = field(
-        default_factory=lambda: {
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "total_tokens": 0,
-            "reasoning_tokens": 0,
-            "cached_input_tokens": 0,
-            "cache_write_tokens": 0,
-            "cache_creation_input_tokens": 0,
-            "cache_read_input_tokens": 0,
-            "llm_calls": 0,
-        }
-    )
+    usage: RunUsageSummary = field(default_factory=RunUsageSummary)
     total_duration: float = 0.0
     started_at: float = field(default_factory=perf_counter)
     status: str = "Starting"
@@ -384,23 +372,25 @@ def _render_tool_panel(state: RunViewState, placeholder: Any) -> None:
 
 def _render_metrics(state: RunViewState, placeholder: Any) -> None:
     elapsed = max(perf_counter() - state.started_at, 0.0)
-    totals = state.totals
+    usage = state.usage
+    totals = usage.totals
     lines = [
         f"**Status:** {state.status}",
         (
             "**Tokens:** "
-            f"{totals['input_tokens']} in / {totals['output_tokens']} out / "
-            f"{totals['total_tokens']} total / {totals['reasoning_tokens']} thinking"
+            f"{totals.get('input_tokens', 'n/a')} in / {totals.get('output_tokens', 'n/a')} out / "
+            f"{totals.get('total_tokens', 'n/a')} total / {totals.get('reasoning_tokens', 'n/a')} thinking"
         ),
-        f"**LLM calls:** {totals['llm_calls']}   **Elapsed:** {elapsed:.1f}s",
+        f"**LLM calls:** {usage.llm_calls}   **Elapsed:** {elapsed:.1f}s",
+        f"**Usage reported:** {usage.calls_with_usage}/{usage.llm_calls} calls",
     ]
     cache_values = [
-        totals["cached_input_tokens"],
-        totals["cache_write_tokens"],
-        totals["cache_creation_input_tokens"],
-        totals["cache_read_input_tokens"],
+        totals.get("cached_input_tokens", "n/a"),
+        totals.get("cache_write_tokens", "n/a"),
+        totals.get("cache_creation_input_tokens", "n/a"),
+        totals.get("cache_read_input_tokens", "n/a"),
     ]
-    if any(cache_values):
+    if any(value != "n/a" for value in cache_values):
         lines.append(
             "**Cache:** "
             f"{cache_values[0]} cached / {cache_values[1]} write / "
@@ -477,15 +467,7 @@ def _consume_event(state: RunViewState, event: dict[str, Any]) -> None:
         return
 
     if event_type == "llm_response":
-        usage = event.get("usage")
-        if isinstance(usage, dict):
-            for key in state.totals:
-                if key == "llm_calls":
-                    continue
-                value = usage.get(key)
-                if isinstance(value, int):
-                    state.totals[key] += value
-            state.totals["llm_calls"] += 1
+        state.usage.add_event(event)
         reasoning = event.get("reasoning")
         if isinstance(reasoning, str) and reasoning.strip():
             state.thinking_text = _merge_stream_text(state.thinking_text, reasoning)
@@ -584,15 +566,17 @@ def _consume_event(state: RunViewState, event: dict[str, Any]) -> None:
 
 
 def _usage_lines(state: RunViewState) -> list[str]:
-    totals = state.totals
+    usage = state.usage
+    totals = usage.totals
     elapsed = max(perf_counter() - state.started_at, state.total_duration, 0.0)
     lines = [
         "tokens(in/out/total/reasoning)="
-        f"{totals['input_tokens']}/"
-        f"{totals['output_tokens']}/"
-        f"{totals['total_tokens']}/"
-        f"{totals['reasoning_tokens']}",
-        f"llm_calls={totals['llm_calls']}",
+        f"{totals.get('input_tokens', 'n/a')}/"
+        f"{totals.get('output_tokens', 'n/a')}/"
+        f"{totals.get('total_tokens', 'n/a')}/"
+        f"{totals.get('reasoning_tokens', 'n/a')}",
+        f"llm_calls={usage.llm_calls}",
+        f"usage_reported={usage.calls_with_usage}/{usage.llm_calls}",
         f"duration={elapsed:.2f}s",
     ]
     if state.thinking_text.strip():

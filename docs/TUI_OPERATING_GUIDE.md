@@ -167,4 +167,6 @@ Partial output from stopped or failed replies is saved with its status. Tool eve
 
 `mtp tui --help` lists options. Common ones include `--backend`, `--cwd`, `--session-db`, `--session-id`, `--codex-model`, `--openai-model`, `--thinking`, `--mode`, `--max-rounds`, `--autoresearch`, and `--research-instructions`. `--openai-model` overrides the saved OpenAI model; otherwise the saved model is preserved.
 
+For `--session-id` and `/open`, a full saved session ID takes priority over an abbreviation. If a short ID matches multiple sessions, MTP displays the matching IDs instead of choosing a chat. Retry with the full ID.
+
 The [audit and follow-up](TUI_UX_AUDIT.md) describe testing and its limits. Live inference and real account access require separate verification with working credentials.

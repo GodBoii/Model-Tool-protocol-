@@ -9,6 +9,7 @@ from typing import Any
 
 from mtp import JsonSessionStore, SessionRecord
 
+from .session_lookup import AmbiguousSessionID, resolve_session_id
 from .tui_codex_backend import _extract_codex_tool_signal
 from .tui_codex_backend import _parse_codex_json_events as _parse_codex_json_events_with_session
 from .tui_harness_policy import normalize_harness_mode
@@ -55,23 +56,26 @@ def _list_saved_sessions(store: JsonSessionStore) -> list[SessionRecord]:
     return sessions
 
 
-def _find_session_by_partial_id(store: JsonSessionStore, partial_id: str) -> SessionRecord | None:
-    needle = partial_id.strip().lower()
-    if not needle:
-        return None
-    for record in _list_saved_sessions(store):
-        session_id = record.session_id.lower()
-        short_id = record.session_id.split("-")[-1][:8].lower()
-        if needle in {session_id, short_id} or session_id.endswith(needle):
-            return record
-    return None
+def _find_session_by_partial_id(
+    store: JsonSessionStore, partial_id: str, *, user_id: str | None
+) -> SessionRecord | None:
+    records = {
+        record.session_id: record
+        for record in _list_saved_sessions(store)
+        if record.user_id in (None, user_id)
+    }
+    session_id = resolve_session_id(records, partial_id)
+    return records[session_id] if session_id is not None else None
 
 
 def _load_session_record(state: TUIState, session_id_input: str) -> SessionRecord | None:
-    exact = state.session_store.get_session(session_id=session_id_input, user_id=state.user_id)
+    needle = session_id_input.strip()
+    if not needle:
+        return None
+    exact = state.session_store.get_session(session_id=needle, user_id=state.user_id)
     if exact is not None:
         return exact
-    return _find_session_by_partial_id(state.session_store, session_id_input)
+    return _find_session_by_partial_id(state.session_store, needle, user_id=state.user_id)
 
 
 def _load_session_into_state(state: TUIState, record: SessionRecord) -> None:
@@ -101,7 +105,10 @@ def _load_session_into_state(state: TUIState, record: SessionRecord) -> None:
 
 
 def _load_session_hierarchical(state: TUIState, session_id_input: str) -> str:
-    record = _load_session_record(state, session_id_input.strip())
+    try:
+        record = _load_session_record(state, session_id_input)
+    except AmbiguousSessionID as exc:
+        return str(exc)
     if record is None:
         sessions = _list_saved_sessions(state.session_store)
         if not sessions:
@@ -201,7 +208,11 @@ def run_tui(args: Any) -> int:
         codex_bin=detect_codex_bin(),
     )
     if args.session_id:
-        existing = _load_session_record(state, args.session_id)
+        try:
+            existing = _load_session_record(state, args.session_id)
+        except AmbiguousSessionID as exc:
+            print(exc, file=sys.stderr)
+            return 2
         if existing is not None:
             _load_session_into_state(state, existing)
     _ensure_initial_provider_model(state, model_override=args.openai_model if state.backend == "openai" else None)

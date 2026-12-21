@@ -3,19 +3,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import json
 import time
-from typing import Any
+from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from .catalog_http import _request_json
 
 from .tui_local_providers import discover_models
 from .tui_settings import ensure_provider_entry, provider_api_key
 
+# These catalogs never need an API key or a configured server URL.
+PUBLIC_CATALOGS = frozenset({"nvidia_nim"})
+
 # Metadata endpoints only. Fireworks lists its public publisher account; private
 # account model IDs can always be entered manually.
 MODEL_ENDPOINTS = {
+    "digitalocean": "https://inference.do-ai.run/v1/models",
+    "nvidia_nim": "https://integrate.api.nvidia.com/v1/models",
     "huggingface":"https://router.huggingface.co/v1/models",
     "deepinfra":"https://api.deepinfra.com/v1/openai/models",
     "dashscope":"https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models",
@@ -36,30 +40,27 @@ MODEL_ENDPOINTS = {
 }
 
 
+CapabilityStatus = Literal["supported", "unsupported", "unknown"]
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCapability:
+    id: str
+    chat_completions: CapabilityStatus = "unknown"
+    function_calling: CapabilityStatus = "unknown"
+
+
 @dataclass(frozen=True, slots=True)
 class ModelCatalog:
     models: tuple[str, ...] = ()
     source: str = ""
     fetched_at: str | None = None
     error: str | None = None
+    capabilities: tuple[ModelCapability, ...] = ()
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Do not forward credential headers to a redirected host.
-        raise HTTPError(req.full_url, code, "Model endpoint redirected", headers, fp)
-
-
-def _request_json(url: str, headers: dict[str, str], timeout: float) -> Any:
-    request = Request(url, headers=headers, method="GET")
-    with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
-        body = response.read(2_000_001)
-    if len(body) > 2_000_000:
-        raise ValueError("Catalog response too large")
-    return json.loads(body)
-
-
-def _model_ids(provider: str, payload: Any) -> list[str]:
+def _model_rows(payload: Any) -> list[dict[str, Any]]:
+    """Extract candidate rows without interpreting provider capabilities."""
     if isinstance(payload, list):
         rows = payload
     elif isinstance(payload, dict):
@@ -68,10 +69,66 @@ def _model_ids(provider: str, payload: Any) -> list[str]:
         rows = None
     if not isinstance(rows, list):
         raise ValueError("Invalid model catalog")
-    ids: list[str] = []
-    for row in rows:
-        if not isinstance(row, dict) or row.get("active") is False or row.get("is_deprecated") is True:
+    return [
+        row for row in rows
+        if isinstance(row, dict)
+        and row.get("active") is not False
+        and row.get("is_deprecated") is not True
+    ]
+
+
+def _model_id(row: dict[str, Any]) -> str | None:
+    model = row.get("id") or row.get("name")
+    if not isinstance(model, str) or not model or len(model) > 300 or any(c.isspace() or ord(c) < 32 for c in model):
+        return None
+    return model
+
+
+def _advertised_status(flags: set[bool]) -> CapabilityStatus:
+    if flags == {True}:
+        return "supported"
+    if flags == {False}:
+        return "unsupported"
+    return "unknown"
+
+
+def _nvidia_capabilities(payload: Any, visible_ids: set[str]) -> tuple[ModelCapability, ...]:
+    """Use only explicit metadata observed in the hosted NVIDIA API."""
+    by_id: dict[str, tuple[set[bool], set[bool]]] = {}
+    for row in _model_rows(payload):
+        model = _model_id(row)
+        if model is None:
             continue
+        endpoints = row.get("supported_endpoints")
+        endpoint_known = (
+            isinstance(endpoints, list)
+            and bool(endpoints)
+            and all(isinstance(item, str) and item for item in endpoints)
+        )
+        chat = "/v1/chat/completions" in endpoints if endpoint_known else None
+        if model not in visible_ids and chat is not False:
+            continue
+        chats, tools = by_id.setdefault(model, (set(), set()))
+        if chat is not None:
+            chats.add(chat)
+        supports_tools = row.get("supports_tools")
+        if type(supports_tools) is bool:
+            tools.add(supports_tools)
+    return tuple(
+        ModelCapability(model, _advertised_status(chats), _advertised_status(tools))
+        for model, (chats, tools) in sorted(by_id.items())
+    )
+
+
+def _model_ids(provider: str, payload: Any) -> list[str]:
+    ids: list[str] = []
+    for row in _model_rows(payload):
+        if provider == "nvidia_nim":
+            endpoints = row.get("supported_endpoints")
+            # Some hosted rows identify dedicated API endpoints; omit those
+            # that explicitly advertise only non-chat endpoints.
+            if isinstance(endpoints, list) and endpoints and "/v1/chat/completions" not in endpoints:
+                continue
         if provider == "cohere" and "chat" not in (row.get("endpoints") or ["chat"]):
             continue
         if provider == "gemini" and "generateContent" not in (row.get("supportedGenerationMethods") or []):
@@ -81,8 +138,8 @@ def _model_ids(provider: str, payload: Any) -> list[str]:
             continue
         if row.get("type") in {"embedding", "image", "audio", "rerank"}:
             continue
-        model = row.get("id") or row.get("name")
-        if not isinstance(model, str) or not model or len(model) > 300 or any(c.isspace() or ord(c) < 32 for c in model):
+        model = _model_id(row)
+        if model is None:
             continue
         if provider == "gemini":
             model = model.removeprefix("models/")
@@ -121,9 +178,10 @@ def discover_provider_models(provider: str, settings: dict[str, Any], *, timeout
         return ModelCatalog(names, source, datetime.now(timezone.utc).isoformat())
     endpoint = MODEL_ENDPOINTS.get(provider)
     if endpoint is None:
-        return ModelCatalog(source=source, error="No model-list endpoint is available. Enter a model ID manually.")
-    key = provider_api_key(settings, provider)
-    if not key and provider != "openrouter":
+        return ModelCatalog(source=source, error="MTPX does not integrate model discovery for this provider. Enter a model ID manually.")
+    # NVIDIA's hosted metadata catalog is public; don't read or send a key.
+    key = None if provider in PUBLIC_CATALOGS else provider_api_key(settings, provider)
+    if not key and provider not in PUBLIC_CATALOGS and provider != "openrouter":
         return ModelCatalog(source=source, error=f"Set a {provider} key to refresh models, or enter a model ID manually.")
     headers = {"Accept": "application/json", "User-Agent": "MTP-model-catalog"}
     if provider in {"huggingface", "deepinfra", "dashscope", "openai_responses"}:
@@ -165,7 +223,11 @@ def discover_provider_models(provider: str, settings: dict[str, Any], *, timeout
                 elif provider == "fireworksai":
                     cursor, parameter = payload.get("nextPageToken"), "pageToken"
             if not cursor:
-                return ModelCatalog(tuple(models), source, datetime.now(timezone.utc).isoformat())
+                capabilities = _nvidia_capabilities(payload, set(models)) if provider == "nvidia_nim" else ()
+                return ModelCatalog(
+                    tuple(models), source, datetime.now(timezone.utc).isoformat(),
+                    capabilities=capabilities,
+                )
             if not isinstance(cursor, str) or cursor in cursors:
                 raise ValueError("Invalid pagination")
             cursors.add(cursor)

@@ -15,6 +15,7 @@ __version__ = "0.1.41"
 # Public name -> submodule that defines it.
 _EXPORTS: dict[str, str] = {
     "EventStreamContext": ".events",
+    "RunUsageSummary": ".events",
     "load_dotenv_if_available": ".config",
     "PolicyDecision": ".policy",
     "RiskPolicy": ".policy",
@@ -23,6 +24,7 @@ _EXPORTS: dict[str, str] = {
     "ProviderAdapter": ".agent",
     "RunOutput": ".agent",
     "JsonSessionStore": ".session_store",
+    "SQLiteSessionStore": ".session_store",
     "MySQLSessionStore": ".session_store",
     "PostgresSessionStore": ".session_store",
     "SessionRecord": ".session_store",
@@ -108,6 +110,7 @@ __all__ = [
     "RunOutput",
     "SessionStore",
     "JsonSessionStore",
+    "SQLiteSessionStore",
     "PostgresSessionStore",
     "MySQLSessionStore",
     "SessionRecord",
@@ -116,6 +119,7 @@ __all__ = [
     "CURRENT_MTP_VERSION",
     "MTPAgent",
     "EventStreamContext",
+    "RunUsageSummary",
     "mtp_tool",
     "tool_spec_from_callable",
     "FunctionToolkit",
@@ -216,7 +220,7 @@ if TYPE_CHECKING:  # pragma: no cover - static analysis only
     from .agent import Agent, AgentAction, ProviderAdapter, RunOutput
     from .codebase import CodebaseMemory
     from .config import load_dotenv_if_available
-    from .events import EventStreamContext
+    from .events import EventStreamContext, RunUsageSummary
     from .exceptions import RetryAgentRun, StopAgentRun
     from .mcp import (
         MCPAuthContext,
@@ -249,6 +253,7 @@ if TYPE_CHECKING:  # pragma: no cover - static analysis only
         SessionRecord,
         SessionRun,
         SessionStore,
+        SQLiteSessionStore,
     )
     from .simple_agent import MTPAgent
     from .strict import StrictViolation, validate_strict_dependencies

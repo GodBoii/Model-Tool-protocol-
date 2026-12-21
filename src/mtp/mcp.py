@@ -516,14 +516,16 @@ class MCPJsonRpcServer:
 
         self._initialized = True
         self._initialized_at = datetime.now(UTC)
+        experimental: JsonDict = {}
+        if self.support_progress:
+            experimental["progressNotifications"] = {}
+        if self.support_cancellation:
+            experimental["requestCancellation"] = {}
         server_capabilities: JsonDict = {
             "tools": {"listChanged": False},
             "resources": {"listChanged": False},
             "prompts": {"listChanged": False},
-            "experimental": {
-                "progressNotifications": self.support_progress,
-                "requestCancellation": self.support_cancellation,
-            },
+            "experimental": experimental,
         }
         return {
             "protocolVersion": negotiated_version,

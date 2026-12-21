@@ -64,6 +64,10 @@ Progress/Cancellation:
 - `experimental.progressNotifications`
 - `experimental.requestCancellation`
 
+The two experimental entries are objects (`{}`) when enabled and are omitted
+when disabled. Check whether the key is present, not whether its value is
+truthy. This follows the [2025-11-25 server capability schema](https://modelcontextprotocol.io/specification/2025-11-25/schema#servercapabilities).
+
 ## OAuth-ready auth plugin interface
 
 `MCPJsonRpcServer` now supports pluggable auth providers:

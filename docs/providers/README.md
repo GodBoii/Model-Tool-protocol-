@@ -39,6 +39,8 @@ The reusable [compatible adapter](../COMPATIBLE_PROVIDERS.md) also accepts an ex
 |---|---|---|---|---|
 | **Hugging Face** | `pip install "mtpx[huggingface]"` | `HF_TOKEN` | `openai/gpt-oss-120b:cerebras` | [HUGGINGFACE.md](HUGGINGFACE.md) |
 | **DeepInfra** | `pip install "mtpx[deepinfra]"` | `DEEPINFRA_API_KEY` | `deepseek-ai/DeepSeek-V4-Flash-0731` | [DEEPINFRA.md](DEEPINFRA.md) |
+| **DigitalOcean Inference** | `pip install "mtpx[digitalocean]"` | `DIGITALOCEAN_MODEL_ACCESS_KEY` | `qwen3.8-max` | [DigitalOcean setup](../PROVIDERS.md#digitalocean-serverless-inference) |
+| **NVIDIA NIM** | `pip install "mtpx[nvidia-nim]"` | `NVIDIA_API_KEY` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | [NVIDIA NIM setup](../PROVIDERS.md#nvidia-nim-hosted) |
 | **DashScope** | `pip install "mtpx[dashscope]"` | `DASHSCOPE_API_KEY` | `qwen-plus` | [DASHSCOPE.md](DASHSCOPE.md) |
 | **OpenRouter** | `pip install "mtpx[openrouter]"` | `OPENROUTER_API_KEY` | `qwen/qwen-2.5-72b-instruct` | [OPENROUTER.md](OPENROUTER.md) |
 | **SambaNova** | `pip install "mtpx[sambanova]"` | `SAMBANOVA_API_KEY` | `Meta-Llama-3.3-70B-Instruct` | [SAMBANOVA.md](SAMBANOVA.md) |

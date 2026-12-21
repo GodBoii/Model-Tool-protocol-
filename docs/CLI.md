@@ -20,21 +20,26 @@ Create a new project scaffold.
 
 ```bash
 mtp new my_agent
+mtp new local_demo --template offline-plan
 mtp new my_server --template mcp-http
 mtp new my_modern_server --template mcp-streamable-http
 mtp new my_memory_agent --template session-json
 ```
 
 Options:
-- `--template {minimal,mcp-http,mcp-streamable-http,session-json}`
+- `--template {minimal,offline-plan,mcp-http,mcp-streamable-http,session-json}`
 - `--dir <base_dir>`
 - `--force`
 
 Generated projects include:
 - starter code (`app.py` or `server.py`)
-- `.env.example`
+- `.env.example` when the template needs environment settings
 - `pyproject.toml` with optional provider extras suggestions
 - `README.md`
+
+The `offline-plan` starter runs two dependent calculator calls using only MTPX.
+Start with `mtp new seats --template offline-plan`, then `mtp run seats`; it
+prints `Total seats: 26` without a provider account or model download.
 
 ## `mtp run`
 
@@ -44,12 +49,42 @@ Run a scaffolded project entry script from the current folder (or `--path`).
 mtp run
 mtp run --path ./my_agent
 mtp run --path ./my_server --entry server.py
+mtp run ./my_agent --script-args --label "example run"
 ```
+
+MTP starts the script with the current Python interpreter, using the project
+directory as its working directory. As with `python path/to/script.py`, the
+script can import modules from its own directory and its exit status is passed
+back to the caller. Put any MTP options before `--script-args`; everything
+after it is passed literally to the script, not interpreted by MTP.
 
 Default entry resolution order:
 1. `app.py`
 2. `server.py`
 3. `main.py`
+
+## `mtp validate`
+
+Validate one [MTP transport envelope](TRANSPORT.md#envelope-model) from a
+UTF-8 JSON file or stdin, without starting an agent or transport.
+
+```bash
+mtp validate envelope.json
+printf '%s\n' '{"mtp_version":"0.1.0","kind":"ping","payload":{}}' | mtp validate -
+```
+
+Input is limited to 1 MiB and 128 nested JSON containers (the root counts
+as one). The document must be a single object with a nonblank string `kind`. `payload` and `metadata`, if present, must be objects
+and default to empty objects. `mtp_version` defaults to the current MTP wire
+version when omitted, and a version supplied explicitly must match it.
+Duplicate JSON keys and non-finite numbers are rejected.
+
+Kinds can be application-defined. The command checks the envelope but not
+application-specific contents, execution plans, tool argument schemas, or
+MCP/JSON-RPC. It reads no files named by the document, follows no references
+or URLs, and does not print submitted values. It exits with 0 for a valid
+envelope, 1 for invalid content, and 2 for unreadable input or incorrect
+command usage. Diagnostics go to stderr.
 
 ## `mtp doctor`
 
@@ -95,6 +130,97 @@ mtp tui --backend openai_responses
 
 Their setup forms save the model, API endpoint, and positive output-token budget with the provider key. For DashScope, use the region or workspace endpoint matching your key. Responses stores the budget as `max_output_tokens`; the compatible providers use `max_tokens`. Keys stay outside chat history. See the [provider guides](providers/README.md) for endpoints and installation extras.
 
+## `mtp providers show`
+
+Get setup instructions without loading a provider SDK, opening your settings,
+or contacting a server:
+
+```bash
+mtp providers show nvidia-nim
+mtp providers show DigitalOcean --json
+mtp providers show codex
+```
+
+The command identifies the optional extra, SDK module presence, credential
+variable **name** (not its value), and available model discovery method.
+An installed SDK module does not establish that credentials or optional login
+dependencies are configured. A discoverable model is not necessarily a chat
+or tool-calling model. Codex is an external TUI backend, not an MTP SDK provider.
+
+## `mtp providers models`
+
+List one provider's known model IDs, one per line, without opening the TUI:
+
+```bash
+mtp providers models groq
+mtp providers models anthropic --json
+mtp providers models ollama --session-db ./custom-sessions --refresh
+mtp providers models nvidia_nim --refresh --json --capabilities
+mtp providers models llamacpp --refresh --json --capabilities
+```
+
+By default the command stays offline: it shows the same model choices as the
+TUI (cached snapshot plus manually entered IDs, or configured defaults when no
+snapshot exists). An empty catalog is a valid result, not a reason to bring
+back retired defaults. These choices aren't proof of account access.
+
+Add `--capabilities` to `--json` for a list of model IDs and the catalog's
+advertised `chat_completions` and `function_calling` status. Rows are sorted
+by ID. Values are `supported`, `unsupported`, or `unknown`; they are not
+inference tests or guarantees of account access. NVIDIA's
+[public hosted metadata](https://integrate.api.nvidia.com/v1/models) can
+include explicit flags, so the optional output can describe non-chat models
+excluded from the regular `models` list. Function calling and endpoint
+support are separate fields. Missing, empty, or contradictory metadata is
+unknown. DigitalOcean's model list does not document either flag, and offline
+results are unknown because this command does not save capability metadata.
+
+For llama.cpp, refresh sends one plain `GET /v1/models` to an already-running
+loopback server. It never passes the router's reload query or loads a model.
+With `--json --capabilities`, router status and architecture modalities are
+included when present; `null` means unknown, and an explicitly empty modality
+array remains empty. Reported text output can be a compatibility placeholder;
+it does not prove text generation. Tool support stays unknown. Use `--base-url` with
+`llamacpp --refresh` to select a different local port. Without refresh, MTPX
+does not choose a model or contact the server.
+
+Use `--refresh` to request the provider's model metadata for this invocation.
+It does not run inference, download models, or save the result as a new cache.
+Configure the local server endpoint in the TUI first; listing an unauthenticated
+Ollama or LM Studio server does not need its Python SDK. Hosted refresh uses the
+provider's saved credential or documented environment variable where applicable.
+Providers without a discovery API still support the offline list. A failed
+refresh writes an error to stderr and exits nonzero instead of passing stale
+data off as current. The JSON form includes `provider`, `source`, `fetched_at`
+(null for local defaults), and `models`.
+
+## `mtp local-chat` (one local text reply)
+
+With an already-running llama-server and the `llamacpp` extra installed:
+
+```bash
+mtp local-chat --model my-exact-alias --prompt "Suggest a title for a story about rain."
+printf '%s' 'Explain this phrase in one sentence.' | mtp local-chat --model my-exact-alias --stdin
+```
+
+This command sends **one user message** to `http://127.0.0.1:9931/v1` unless you
+explicitly set `--base-url` to a literal loopback URL ending in `/v1` (IPv4
+`127.0.0.1` or IPv6 `[::1]`). It does not start a server, list/select/download
+models, follow redirects, attach files, inspect your workspace, register tools
+or save chat history. An already-running router can load the explicitly selected
+model when it receives the generation request. The server may log prompts under
+its own configuration. For a protected local server, set only
+`MTP_LLAMA_CPP_API_KEY`; unrelated cloud credentials are not used.
+
+Use an exact model ID plus either `--prompt TEXT` or `--stdin` (one UTF-8 prompt
+through EOF, 64 KiB max). Text such as `@notes.txt` stays literal. For private
+prompts prefer stdin; text in a shell command can appear in shell history or
+process listings. The default output budget is 256 tokens (`--max-tokens 1..4096`).
+Only a completed assistant text reply is printed. A structured tool request,
+non-text reply, error or token cutoff fails without printing partial output
+or running a tool. Terminal control characters are escaped. This is not the
+agent TUI and not a multi-turn conversation.
+
 ## `mtp codebase memory`
 
 Enable or disable project codebase memory and indexing.
@@ -129,6 +255,67 @@ turns. TUI users can manage the same feature with:
 When memory is on, TUI harness tools such as `project.inspect`, `fs.search`,
 `fs.grep`, and `codebase.search` use the stored index and refresh changed files
 before retrieval.
+
+## Inspect local sessions
+
+```bash
+mtp sessions list
+mtp sessions list --session-db ./custom-sessions --json
+mtp sessions show deadbeef --session-db ./custom-sessions
+```
+
+These commands read `mtp_sessions.json` in the selected directory (default
+`~/.mtp/sessions/`). They work offline without provider credentials. They
+do not create, lock, or change the store. Missing or malformed stores return
+a nonzero exit status.
+
+Both commands show only session IDs, UTC creation and update timestamps, and
+message and run counts. Missing or invalid timestamps are shown as `-`
+(`null` in JSON). The output excludes transcripts, run contents, arbitrary
+metadata, provider settings, and user IDs. `list --json` returns an array
+and `show --json` returns one object. Use a full ID when a short ID matches
+more than one session.
+
+### Inspect SQLite sessions
+
+```bash
+mtp sessions list --sqlite ./var/agent-sessions.sqlite3 --json
+mtp sessions show deadbeef --sqlite ./var/agent-sessions.sqlite3
+```
+
+`--sqlite FILE` is an alternative to `--session-db`; the default remains the
+TUI's JSON store. Use a **closed MTPX SQLite database** in the default rollback
+journal mode. Stop other processes using it before inspecting it. The command
+refuses WAL files or journal sidecars instead of recovering, converting, or
+creating anything. Change checks are best effort, not a safe way to inspect a
+live database. `show` computes counts only for the selected session; `list`
+checks counts for every record.
+
+SQLite inspection requires Python's `sqlite3` module with SQLite's
+[JSON functions](https://sqlite.org/json1.html). Most SQLite builds 3.38 or
+newer include them by default; older builds must have the JSON extension
+enabled. JSON directory inspection does not depend on SQLite.
+
+### Copy an existing JSON snapshot to a **new** SQLite store
+
+```bash
+mtp sessions import-json --source ./mtp_sessions.json --sqlite ./agent.sqlite3
+mtp sessions import-json --source ./mtp_sessions.json --sqlite ./agent.sqlite3 --apply
+mtp sessions list --sqlite ./agent.sqlite3 --json
+```
+
+The first command validates the file and prints only session, message and run counts. It does not
+create a directory, database or lock. Only `--apply` writes: it builds a private staging database,
+commits all records, then publishes the complete file without overwriting another file.
+The destination directory must already exist. An existing target (even an empty file or link),
+SQLite sidecars or a repeated session ID are errors. There is no merge, replace or retry-overwrite mode.
+The original snapshot is never edited. Take a stable local copy or stop writers first and keep its
+backup. Timestamp strings, user IDs, metadata, messages (including serialized media) and runs
+are copied without invoking the model or decoding attachments. Unknown record or run fields,
+missing record fields other than nullable `user_id`, repeated JSON fields, numbers that cannot round-trip and
+invalid container shapes are rejected rather than silently discarded. The JSON document must fit
+in memory. `--json` prints counts and mode, not conversations or IDs. The TUI continues to use its
+original store; code can explicitly open the copy with `SQLiteSessionStore(db_path=...)`.
 
 ## `mtp tui`
 

@@ -9,6 +9,8 @@ from ..config import require_env
 from .compatible_provider import OpenAICompatibleToolCallingProvider
 from .defaults import DEFAULT_PROVIDER_MODELS
 
+DIGITALOCEAN_BASE_URL = "https://inference.do-ai.run/v1"
+
 DASHSCOPE_ENDPOINTS = {
     "singapore": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
     "beijing": "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -64,6 +66,63 @@ class DeepInfraToolCallingProvider(OpenAICompatibleToolCallingProvider):
             api_key=key,
             base_url=base_url,
             provider_name="deepinfra",
+            **kwargs,
+        )
+
+
+class NvidiaNimToolCallingProvider(OpenAICompatibleToolCallingProvider):
+    """NVIDIA's hosted NIM Chat Completions gateway."""
+
+    def __init__(
+        self,
+        *,
+        model: str = DEFAULT_PROVIDER_MODELS["nvidia_nim"],
+        api_key: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        key = api_key or (
+            require_env("NVIDIA_API_KEY")
+            if kwargs.get("client") is None and kwargs.get("async_client") is None
+            else None
+        )
+        # Hosted NIM APIs vary by model; do not request optional usage chunks by default.
+        kwargs.setdefault("stream_include_usage", False)
+        super().__init__(
+            model=model,
+            api_key=key,
+            base_url="https://integrate.api.nvidia.com/v1",
+            provider_name="nvidia_nim",
+            **kwargs,
+        )
+
+    def _request(self, messages, tools, *, stream=False):
+        request = super()._request(messages, tools, stream=stream)
+        # Some hosted NIM routes stream by default. Request JSON explicitly
+        # for non-streaming SDK methods rather than relying on route defaults.
+        request["stream"] = stream
+        return request
+
+
+class DigitalOceanToolCallingProvider(OpenAICompatibleToolCallingProvider):
+    """DigitalOcean's hosted Serverless Inference Chat Completions API."""
+
+    def __init__(
+        self,
+        *,
+        model: str = DEFAULT_PROVIDER_MODELS["digitalocean"],
+        api_key: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        key = api_key or (
+            require_env("DIGITALOCEAN_MODEL_ACCESS_KEY")
+            if kwargs.get("client") is None and kwargs.get("async_client") is None
+            else None
+        )
+        super().__init__(
+            model=model,
+            api_key=key,
+            base_url=DIGITALOCEAN_BASE_URL,
+            provider_name="digitalocean",
             **kwargs,
         )
 

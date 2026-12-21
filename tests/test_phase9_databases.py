@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import uuid4
 
 import pytest
 
@@ -39,20 +41,20 @@ def test_binary_media_round_trip_on_real_database(store):
 
 
 @pytest.fixture(params=["postgres", "mysql"])
-def store(request):
+def store_factory(request):
     if request.param == "postgres":
         endpoint = os.getenv("MTP_TEST_POSTGRES_URL")
         if not endpoint:
             pytest.skip("Set MTP_TEST_POSTGRES_URL for an isolated test database.")
         pytest.importorskip("psycopg")
-        return PostgresSessionStore(
+        return lambda: PostgresSessionStore(
             db_url=endpoint, session_table="mtp_phase9_sessions"
         )
     endpoint = os.getenv("MTP_TEST_MYSQL_HOST")
     if not endpoint:
         pytest.skip("Set MTP_TEST_MYSQL_HOST for an isolated test database.")
     pytest.importorskip("pymysql")
-    return MySQLSessionStore(
+    return lambda: MySQLSessionStore(
         host=endpoint,
         port=int(os.getenv("MTP_TEST_MYSQL_PORT", "3306")),
         user=os.environ["MTP_TEST_MYSQL_USER"],
@@ -60,6 +62,11 @@ def store(request):
         database=os.environ["MTP_TEST_MYSQL_DATABASE"],
         session_table="mtp_phase9_sessions",
     )
+
+
+@pytest.fixture
+def store(store_factory):
+    return store_factory()
 
 
 def test_native_state_unicode_upsert_and_user_scope(store):
@@ -87,12 +94,49 @@ def test_native_state_unicode_upsert_and_user_scope(store):
     loaded = store.get_session(session.session_id, user_id="synthetic-user")
     assert loaded.messages == session.messages and loaded.metadata == session.metadata
     assert store.get_session(session.session_id, user_id="wrong-user") is None
-    session.metadata["updated"] = True
-    later = store.upsert_session(session)
+    later = store.upsert_session(SessionRecord(
+        session_id=session.session_id,
+        user_id=session.user_id,
+        metadata={**session.metadata, "updated": True},
+        messages=session.messages,
+        runs=session.runs,
+        created_at="2020-01-01T00:00:00+00:00",
+    ))
     assert later.created_at == initial.created_at
     assert store.get_session(session.session_id, user_id="synthetic-user").metadata[
         "updated"
     ]
+
+
+def test_creation_timestamp_survives_two_first_writers(store_factory, monkeypatch):
+    stores = (store_factory(), store_factory())
+    session_id = f"creation-{uuid4().hex}"
+    possible_creation = ("2010-01-01T00:00:00+00:00", "2020-01-01T00:00:00+00:00")
+    start_writing = Barrier(2, timeout=10)
+    legacy_initial_read = Barrier(2, timeout=10)
+
+    for store in stores:
+        old_fetch = store._fetch_row
+
+        def wait_if_old_code_reads_first(session_id, fetch=old_fetch):
+            result = fetch(session_id)
+            # On the old implementation both readers must see no row before
+            # either writer starts its separate UPSERT, reproducing the race.
+            legacy_initial_read.wait()
+            return result
+
+        monkeypatch.setattr(store, "_fetch_row", wait_if_old_code_reads_first)
+
+    def write(entry):
+        store, created_at = entry
+        start_writing.wait()
+        return store.upsert_session(SessionRecord(session_id=session_id, created_at=created_at))
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(write, zip(stores, possible_creation)))
+    stored = store_factory().get_session(session_id)
+    assert stored is not None and stored.created_at in possible_creation
+    assert [result.created_at for result in results] == [stored.created_at] * 2
 
 
 def test_concurrent_independent_sessions_and_literal_sql_input(store):

@@ -378,6 +378,8 @@ class AssistantMessageWidget(Vertical):
     def __init__(self, msg: ChatMessage) -> None:
         super().__init__()
         self._msg = msg
+        self._header = Static(classes="assistant-header")
+        self._ready = False
         # One (block_type, widget) per rendered block, in display order.
         self._block_widgets: list[tuple[str, Widget]] = []
         self._footer_widgets: list[Static] = []
@@ -385,9 +387,11 @@ class AssistantMessageWidget(Vertical):
         self._header_key: str | None = None
 
     def compose(self) -> ComposeResult:
-        yield Static(classes="assistant-header")
+        yield self._header
 
     def on_mount(self) -> None:
+        # Textual sets is_mounted after this handler returns.
+        self._ready = True
         self.update_message(self._msg)
 
     @staticmethod
@@ -414,6 +418,10 @@ class AssistantMessageWidget(Vertical):
         """
         was_live = self._msg.is_live
         self._msg = msg
+        # Several frames (including finalization) can arrive before compose.
+        # Keep the latest model, and paint only while its header is attached.
+        if not self._ready or not self._header.is_attached:
+            return
         self._update_header()
 
         collapse_now = msg.collapse_thinking and not msg.is_live
@@ -460,7 +468,7 @@ class AssistantMessageWidget(Vertical):
         header.append("Agent", style="bold #c084fc")
         if model:
             header.append(f"  {model}", style="dim #71717a")
-        self.query_one(".assistant-header", Static).update(header)
+        self._header.update(header)
 
     @staticmethod
     def _create_block_widget(

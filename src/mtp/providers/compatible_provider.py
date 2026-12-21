@@ -270,25 +270,9 @@ class OpenAICompatibleToolCallingProvider(OpenAIToolCallingProvider):
                 "extra_body cannot override protocol or credential fields."
             )
         if client is None and async_client is None:
-            if not isinstance(api_key, str) or not api_key.strip():
-                raise ValueError(
-                    "An explicit API key is required for a custom endpoint."
-                )
-            from openai import OpenAI
-
-            client = OpenAI(
-                base_url=self.base_url, api_key=api_key, timeout=timeout_seconds
-            )
+            client = self._build_sdk_client(api_key, timeout_seconds, asynchronous=False)
         if native_async and async_client is None:
-            from openai import AsyncOpenAI
-
-            if not isinstance(api_key, str) or not api_key.strip():
-                raise ValueError(
-                    "An explicit API key is required for native async requests."
-                )
-            self._async_client = AsyncOpenAI(
-                base_url=self.base_url, api_key=api_key, timeout=timeout_seconds
-            )
+            self._async_client = self._build_sdk_client(api_key, timeout_seconds, asynchronous=True)
             self._owns_async_client = True
         super().__init__(
             model=model,
@@ -299,6 +283,16 @@ class OpenAICompatibleToolCallingProvider(OpenAIToolCallingProvider):
             client=client if client is not None else _AsyncOnlyClient(),
         )
         self._last_stream_usage = None
+
+    def _build_sdk_client(self, api_key, timeout, *, asynchronous):
+        if not isinstance(api_key, str) or not api_key.strip():
+            purpose = "native async requests" if asynchronous else "a custom endpoint"
+            raise ValueError(f"An explicit API key is required for {purpose}.")
+        if asynchronous:
+            from openai import AsyncOpenAI as Client
+        else:
+            from openai import OpenAI as Client
+        return Client(base_url=self.base_url, api_key=api_key, timeout=timeout)
 
     def _to_openai_messages(
         self, messages: list[dict[str, Any]]

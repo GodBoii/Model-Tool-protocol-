@@ -21,6 +21,8 @@ DEFAULT_PROVIDER_MODELS["claude"] = DEFAULT_PROVIDER_MODELS.pop("anthropic")
 PROVIDER_KEY_ENV: dict[str, str] = {
     "azure_openai": "AZURE_OPENAI_API_KEY", "xai": "XAI_API_KEY",
     "huggingface":"HF_TOKEN", "deepinfra":"DEEPINFRA_API_KEY", "dashscope":"DASHSCOPE_API_KEY",
+    "digitalocean": "DIGITALOCEAN_MODEL_ACCESS_KEY",
+    "nvidia_nim": "NVIDIA_API_KEY",
     "openai_responses":"OPENAI_API_KEY",
     "openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY", "claude": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY", "openrouter": "OPENROUTER_API_KEY", "mistral": "MISTRAL_API_KEY",
@@ -204,6 +206,15 @@ def _back_up_corrupt_file(path: Path) -> Path | None:
 def pop_settings_recoveries() -> list[SettingsRecovery]:
     """Return and clear notices about corrupt settings files that were backed up."""
     return _SETTINGS_CACHE.pop_recoveries()
+
+
+def read_provider_settings(path: Path) -> dict[str, Any]:
+    """Read settings without the interactive recovery/backup side effects."""
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _default_payload()
+    return _parse_settings(raw)
 
 
 def load_provider_settings(path: Path) -> dict[str, Any]:

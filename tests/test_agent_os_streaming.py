@@ -27,3 +27,14 @@ def test_agent_os_keeps_repeated_thinking_tokens() -> None:
     for chunk in ["step", " step", " step"]:
         _consume_event(state, {"type": "reasoning_chunk", "chunk": chunk})
     assert state.thinking_text == "step step step"
+
+
+def test_agent_os_counts_response_without_reported_usage() -> None:
+    from mtp.agent_os.app import _usage_lines
+
+    state = RunViewState()
+    _consume_event(state, {"type": "llm_response", "usage": {"input_tokens": 0}})
+    _consume_event(state, {"type": "llm_response", "usage": None})
+    assert "llm_calls=2" in _usage_lines(state)
+    assert "tokens(in/out/total/reasoning)=0/n/a/n/a/n/a" in _usage_lines(state)
+    assert "usage_reported=1/2" in _usage_lines(state)

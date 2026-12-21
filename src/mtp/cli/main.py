@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
-import os
 from pathlib import Path
-import runpy
+import subprocess
 import sys
 from typing import TYPE_CHECKING, Iterable
 
@@ -14,16 +12,6 @@ from .scaffold import VALID_TEMPLATES
 
 if TYPE_CHECKING:
     from ..codebase import CodebaseMemory
-
-
-@contextmanager
-def _pushd(path: Path):
-    prev = Path.cwd()
-    os.chdir(path)
-    try:
-        yield
-    finally:
-        os.chdir(prev)
 
 
 def _print_table(headers: list[str], rows: list[list[str]]) -> None:
@@ -39,6 +27,18 @@ def _print_table(headers: list[str], rows: list[list[str]]) -> None:
     print("  ".join("-" * w for w in widths))
     for row in rows:
         print("  ".join(value.ljust(widths[idx]) for idx, value in enumerate(row)))
+
+
+def _cmd_sessions(args: argparse.Namespace) -> int:
+    from .sessions import run_sessions
+
+    return run_sessions(args)
+
+
+def _cmd_session_import(args: argparse.Namespace) -> int:
+    from .session_import import run_session_import
+
+    return run_session_import(args)
 
 
 def _cmd_new(args: argparse.Namespace) -> int:
@@ -90,19 +90,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"Run failed: {exc}", file=sys.stderr)
         return 1
 
-    print(f"Running {entry.name} in {project_path}")
-    with _pushd(project_path):
-        try:
-            runpy.run_path(str(entry), run_name="__main__")
-        except SystemExit as exc:
-            if exc.code in (None, 0):
-                return 0
-            print(f"Entry script exited with code: {exc.code}", file=sys.stderr)
-            return int(exc.code) if isinstance(exc.code, int) else 1
-        except Exception as exc:  # noqa: BLE001
-            print(f"Entry script crashed: {exc}", file=sys.stderr)
-            return 1
-    return 0
+    print(f"Running {entry.name} in {project_path}", flush=True)
+    # Normal Python script semantics: sibling imports, argv, and module state
+    # belong to the project, not to the mtp console process.
+    try:
+        result = subprocess.run([sys.executable, str(entry), *args.script_args], cwd=project_path)
+    except OSError as exc:
+        print(f"Could not launch project: {exc}", file=sys.stderr)
+        return 1
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -125,6 +121,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if has_warn else 0
 
 
+def _cmd_validate(args: argparse.Namespace) -> int:
+    from .validate import validate_input
+    return validate_input(args.file)
+
+
 def _cmd_providers_list(_args: argparse.Namespace) -> int:
     from .providers import providers_as_rows
     rows_data = providers_as_rows()
@@ -140,6 +141,120 @@ def _cmd_providers_list(_args: argparse.Namespace) -> int:
         for row in rows_data
     ]
     _print_table(["name", "alias", "class", "sdk", "sdk_status", "env"], rows)
+    return 0
+
+
+def _cmd_provider_show(args: argparse.Namespace) -> int:
+    import json
+
+    from .providers import describe_provider
+
+    result = describe_provider(args.provider)
+    if result is None:
+        print("Unknown provider. Use 'mtp providers list' to see SDK providers.", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result))
+        return 0
+    extra = result["install_extra"]
+    installed = result["sdk_installed"]
+    sdk_status = "not required" if installed is None else "present" if installed else "not found"
+    print(f'{result["label"]} ({result["name"]})')
+    print(f'SDK class: {result["class"] or "-"}')
+    print(f'Aliases: {", ".join(result["aliases"]) or "-"}')
+    install = f'pip install "mtpx[{extra}]"' if extra else "No provider extra required"
+    print(f"Install: {install}")
+    print(f'SDK module: {result["sdk_module"] or "-"} ({sdk_status})')
+    print(f'Credential environment variable: {result["env_var"] or "-"}')
+    print(f'TUI backend: {result["tui_backend"] or "-"}')
+    discovery_text = {
+        "provider_api": "Provider metadata API; individual model capabilities vary",
+        "configured_server": "Configured inference server",
+        "manual": "Enter the model ID manually",
+        "external": "Managed externally",
+        "none": "Not applicable",
+    }
+    print(f'Model discovery: {discovery_text[result["model_discovery"]]}')
+    if result["notes"]:
+        print(result["notes"])
+    return 0
+
+
+def _cmd_provider_models(args: argparse.Namespace) -> int:
+    import json
+    from dataclasses import asdict
+    from .providers import get_provider
+    from .tui_model_catalog import ModelCapability, PUBLIC_CATALOGS, discover_provider_models
+    from .tui_settings import (
+        ensure_provider_entry, get_provider_models, provider_settings_path, read_provider_settings,
+    )
+
+    if args.capabilities and not args.json:
+        print("--capabilities requires --json.", file=sys.stderr)
+        return 1
+    info = get_provider(args.provider)
+    if info is None or info.name == "mock":
+        print("Choose a model provider from 'mtp providers list' (mock has no catalog).", file=sys.stderr)
+        return 1
+    # TUI settings use the legacy 'claude' key; the external name remains 'anthropic'.
+    name = "claude" if info.name == "anthropic" else info.name
+    if args.base_url is not None and (name != "llamacpp" or not args.refresh):
+        print("--base-url is only for llama.cpp model refresh.", file=sys.stderr)
+        return 1
+    if name == "llamacpp" or (args.refresh and name in PUBLIC_CATALOGS):
+        settings = {}
+    else:
+        try:
+            settings = read_provider_settings(provider_settings_path(args.session_db))
+        except (OSError, ValueError):
+            print("Could not read provider settings. Check the selected settings file.", file=sys.stderr)
+            return 1
+    capability_rows: tuple[ModelCapability, ...] = ()
+    llama_metadata = {}
+    if name == "llamacpp":
+        models, source, fetched_at = [], "configured", None
+        if args.refresh:
+            import os
+            from datetime import datetime, timezone
+            from ..providers.llamacpp_provider import DEFAULT_LLAMACPP_URL, LLAMACPP_KEY_ENV
+            from .llamacpp_catalog import list_llamacpp_models
+
+            llama_metadata, error = list_llamacpp_models(
+                args.base_url or DEFAULT_LLAMACPP_URL, api_key=os.environ.get(LLAMACPP_KEY_ENV),
+            )
+            if error:
+                print(error, file=sys.stderr)
+                return 1
+            models = list(llama_metadata)
+            source, fetched_at = "llamacpp model API", datetime.now(timezone.utc).isoformat()
+    elif args.refresh:
+        result = discover_provider_models(name, settings)
+        if result.error:
+            print(result.error, file=sys.stderr)
+            return 1
+        models, source, fetched_at = list(result.models), result.source, result.fetched_at
+        capability_rows = result.capabilities
+    else:
+        entry = ensure_provider_entry(settings, name)
+        models = get_provider_models(settings, name)
+        fetched_at = entry.get("catalog_fetched_at")
+        source = "cached" if fetched_at else "configured"
+
+    if args.json:
+        output = {"provider": info.name, "source": source, "fetched_at": fetched_at, "models": models}
+        if args.capabilities:
+            capabilities = {row.id: row for row in capability_rows}
+            rows = []
+            for model in sorted(set(models) | capabilities.keys()):
+                row = asdict(capabilities.get(model, ModelCapability(model)))
+                if model in llama_metadata:
+                    row.update(asdict(llama_metadata[model]))
+                rows.append(row)
+            output["capabilities"] = rows
+        print(json.dumps(output))
+    else:
+        for model in models:
+            print(model)
     return 0
 
 
@@ -247,12 +362,27 @@ def _cmd_codebase_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_local_chat(args: argparse.Namespace) -> int:
+    from .local_chat import run_local_chat
+
+    return run_local_chat(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mtp",
-        description="MTP command line tools: scaffold, run, diagnostics, provider introspection.",
+        description="MTP command line tools: scaffold, run, validate, sessions, diagnostics and providers.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    chat = sub.add_parser("local-chat", help="Send one text prompt to a local llama-server without tools or chat history.")
+    chat.add_argument("--model", required=True, help="Exact model ID/alias on the local server; never auto-selected.")
+    source = chat.add_mutually_exclusive_group(required=True)
+    source.add_argument("--prompt", help="Literal prompt, not a file or template.")
+    source.add_argument("--stdin", action="store_true", help="Read a single UTF-8 prompt from stdin through EOF (64 KiB max).")
+    chat.add_argument("--base-url", metavar="URL", help="Loopback llama-server URL (default: http://127.0.0.1:9931/v1).")
+    chat.add_argument("--max-tokens", type=int, default=256, metavar="N", help="Output budget, 1 to 4096 (default: 256).")
+    chat.set_defaults(handler=_cmd_local_chat)
 
     new_cmd = sub.add_parser("new", help="Create a new MTP project from a template.")
     new_cmd.add_argument("name", help="Project directory name to create.")
@@ -266,11 +396,40 @@ def build_parser() -> argparse.ArgumentParser:
     new_cmd.add_argument("--force", action="store_true", help="Allow writing into an existing target directory.")
     new_cmd.set_defaults(handler=_cmd_new)
 
+    sessions_cmd = sub.add_parser("sessions", help="Inspect local sessions or explicitly import a JSON snapshot.")
+    sessions_sub = sessions_cmd.add_subparsers(dest="sessions_command", required=True)
+    sessions_list = sessions_sub.add_parser("list", help="List saved sessions, newest update first.")
+    sessions_show = sessions_sub.add_parser("show", help="Show counts and timestamps for one session.")
+    sessions_show.add_argument("session_id", help="Full ID, displayed short ID or unique suffix.")
+    for command in (sessions_list, sessions_show):
+        source = command.add_mutually_exclusive_group()
+        source.add_argument("--session-db", default=str(Path.home() / ".mtp" / "sessions"),
+                            help="JSON session store directory used by the TUI.")
+        source.add_argument("--sqlite", metavar="FILE", type=Path,
+                            help="Inspect a closed, non-WAL MTPX SQLite database.")
+        command.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+        command.set_defaults(handler=_cmd_sessions)
+
+    session_import = sessions_sub.add_parser("import-json", help="Preview a JSON snapshot import into a new SQLite file.")
+    session_import.add_argument("--source", metavar="JSON", required=True, type=Path, help="Existing MTPX JSON snapshot.")
+    session_import.add_argument("--sqlite", metavar="NEW_FILE", required=True, type=Path, help="New database path; never overwrites.")
+    session_import.add_argument("--apply", action="store_true", help="Create the new SQLite database. Default: preview only.")
+    session_import.add_argument("--json", action="store_true", help="Emit counts only, as JSON.")
+    session_import.set_defaults(handler=_cmd_session_import)
+
     run_cmd = sub.add_parser("run", help="Run a scaffolded project entry script.")
     run_cmd.add_argument("path", nargs="?", default=argparse.SUPPRESS, help="Project directory.")
     run_cmd.add_argument("--path", default=".", help="Project directory.")
     run_cmd.add_argument("--entry", default=None, help="Explicit entry script path relative to --path.")
+    run_cmd.add_argument(
+        "--script-args", nargs=argparse.REMAINDER, default=[],
+        help="Pass all remaining arguments to the entry script exactly as supplied.",
+    )
     run_cmd.set_defaults(handler=_cmd_run)
+
+    validate_cmd = sub.add_parser("validate", help="Validate one MTP JSON envelope offline.")
+    validate_cmd.add_argument("file", nargs="?", default="-", help="UTF-8 JSON file, or '-' for stdin (default).")
+    validate_cmd.set_defaults(handler=_cmd_validate)
 
     doctor_cmd = sub.add_parser("doctor", help="Validate environment and provider setup.")
     doctor_cmd.add_argument(
@@ -287,12 +446,25 @@ def build_parser() -> argparse.ArgumentParser:
     providers_sub = providers_cmd.add_subparsers(dest="providers_command")
     providers_list = providers_sub.add_parser("list", help="List known providers, SDK modules, and key env vars.")
     providers_list.set_defaults(handler=_cmd_providers_list)
+    show = providers_sub.add_parser("show", help="Explain provider setup without opening a connection or reading credentials.")
+    show.add_argument("provider", help="SDK provider name or alias, or the TUI-only 'codex' bridge.")
+    show.add_argument("--json", action="store_true", help="Emit setup metadata as JSON.")
+    show.set_defaults(handler=_cmd_provider_show)
+    models = providers_sub.add_parser("models", help="Show known model IDs without loading a model.")
+    models.add_argument("provider", help="Provider name or alias from 'mtp providers list'.")
+    models.add_argument("--refresh", action="store_true", help="Query the provider's metadata API instead of saved settings.")
+    models.add_argument("--base-url", help="Override the literal loopback llama-server URL for this refresh.")
+    models.add_argument("--json", action="store_true", help="Include catalog source and timestamp as JSON.")
+    models.add_argument("--capabilities", action="store_true", help="Include advertised capabilities in JSON, when known.")
+    models.add_argument("--session-db", default=str(Path.home() / ".mtp" / "sessions"), help="Location of TUI provider settings.")
+    models.set_defaults(handler=_cmd_provider_models)
+
 
     tui_cmd = sub.add_parser("tui", help="Launch interactive TUI for MTP + Codex bridge.")
     tui_cmd.add_argument(
         "--backend",
         choices=[
-            "huggingface", "deepinfra", "dashscope", "openai_responses",
+            "huggingface", "deepinfra", "dashscope", "nvidia_nim", "digitalocean", "openai_responses",
             "azure_openai", "xai", "bedrock", "vertex",
             "codex",
             "openai",
@@ -374,7 +546,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    # argparse treats a bare "--" specially even inside REMAINDER; preserve
+    # the original tail rather than asking it to interpret script arguments.
+    script_args = None
+    if tokens[:1] == ["run"] and "--script-args" in tokens:
+        index = tokens.index("--script-args")
+        if "--" not in tokens[:index]:
+            script_args, tokens = tokens[index + 1:], tokens[:index + 1]
+    args = parser.parse_args(tokens)
+    if script_args is not None:
+        args.script_args = script_args
     handler = getattr(args, "handler", None)
     if handler is None:
         parser.print_help()

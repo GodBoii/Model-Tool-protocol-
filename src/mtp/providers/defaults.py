@@ -7,6 +7,8 @@ DEFAULT_PROVIDER_MODELS = {
     "vertex": "",
     "huggingface": "openai/gpt-oss-120b:cerebras",
     "deepinfra": "deepseek-ai/DeepSeek-V4-Flash-0731",
+    "digitalocean": "qwen3.8-max",
+    "nvidia_nim": "nvidia/nemotron-3.5-super-vl-120b-a12b",
     "dashscope": "qwen-plus",
     "openai": "gpt-4o",
     "openai_responses": "gpt-4o",

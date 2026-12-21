@@ -8,9 +8,13 @@ This module handles discovery, configuration, and management of local LLM provid
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
+from datetime import datetime
+from http.client import HTTPException
 from typing import Any, Literal
-import json
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+
+from .catalog_http import _request_json
 
 
 # ── Provider Type Classification ─────────────────────────────────────────────
@@ -18,7 +22,7 @@ import json
 LOCAL_CAPABLE_PROVIDERS = {"ollama", "lmstudio"}
 CLOUD_ONLY_PROVIDERS = {
     "azure_openai", "xai", "bedrock", "vertex",
-    "huggingface", "deepinfra", "dashscope", "openai_responses", "xiaomi",
+    "huggingface", "deepinfra", "dashscope", "nvidia_nim", "digitalocean", "openai_responses", "xiaomi",
     "openai", "groq", "claude", "gemini", "openrouter",
     "mistral", "cohere", "sambanova", "cerebras", "deepseek",
     "togetherai", "fireworksai",
@@ -75,189 +79,75 @@ class DiscoveryResult:
     endpoint: str | None = None
 
 
+def _local_catalog(base_url: str, suffix: str, field: str, timeout: int) -> list:
+    parts = urlsplit(base_url)
+    if (parts.scheme not in {"http", "https"} or not parts.hostname or
+            parts.username is not None or parts.password is not None or parts.query or parts.fragment):
+        raise ValueError("Expected an HTTP(S) server URL without embedded credentials or query.")
+    payload = _request_json(base_url.rstrip("/") + suffix, {"Accept": "application/json"}, timeout)
+    if not isinstance(payload, dict) or not isinstance(payload.get(field), list):
+        raise ValueError("Expected a model list.")
+    return payload[field]
+
+
+def _model_name(row: Any, field: str) -> str:
+    name = row.get(field) if isinstance(row, dict) else None
+    if not isinstance(name, str) or not name.strip() or not name.isprintable():
+        raise ValueError("Expected a nonempty model ID.")
+    return name
+
+
+def _ollama_model(row: dict[str, Any]) -> DiscoveredModel:
+    name = _model_name(row, "name")
+    details = row.get("details")
+    details = details if isinstance(details, dict) else {}
+    size = row.get("size")
+    modified = row.get("modified_at")
+    if isinstance(modified, str) and modified:
+        try:
+            modified = datetime.fromisoformat(modified.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            pass
+    return DiscoveredModel(
+        name=name,
+        size=_format_bytes(size) if type(size) is int and size > 0 else None,
+        modified=modified if isinstance(modified, str) else None,
+        family=details.get("family"),
+        parameter_size=details.get("parameter_size"),
+        quantization=details.get("quantization_level"),
+    )
+
+
+def _local_discovery(provider: str, base_url: str, timeout: int) -> DiscoveryResult:
+    # Listing models is a metadata GET: no inference client, credentials, or model load.
+    try:
+        if provider == "ollama":
+            rows = _local_catalog(base_url, "/api/tags", "models", timeout)
+            models = [_ollama_model(row) for row in rows]
+        else:
+            rows = _local_catalog(base_url, "/models", "data", timeout)
+            models = [DiscoveredModel(name=_model_name(row, "id")) for row in rows]
+    except HTTPError as exc:
+        # Response bodies and endpoint URLs may contain sensitive provider details.
+        exc.close()
+        error = f"The model list request returned HTTP {exc.code}."
+    except (OSError, HTTPException):
+        error = "Could not reach the model server. Check the endpoint and try again."
+    except (ValueError, TypeError):
+        error = "Invalid model catalog or server endpoint."
+    else:
+        return DiscoveryResult(True, models, endpoint=base_url.rstrip("/"))
+    return DiscoveryResult(False, [], error_message=error, endpoint=base_url)
+
+
 def discover_ollama_models(base_url: str, timeout: int = 5) -> DiscoveryResult:
-    """
-    Discover models from Ollama server.
-    
-    Args:
-        base_url: Ollama server URL (e.g., "http://localhost:11434")
-        timeout: Request timeout in seconds
-    
-    Returns:
-        DiscoveryResult with discovered models or error
-    """
-    try:
-        import requests
-    except ImportError:
-        return DiscoveryResult(
-            success=False,
-            models=[],
-            error_message="requests library not installed. Install with: pip install requests",
-        )
-    
-    # Normalize URL
-    base_url = base_url.rstrip("/")
-    tags_url = f"{base_url}/api/tags"
-    
-    try:
-        response = requests.get(tags_url, timeout=timeout)
-        response.raise_for_status()
-        
-        data = response.json()
-        models_data = data.get("models", [])
-        
-        if not models_data:
-            return DiscoveryResult(
-                success=True,
-                models=[],
-                error_message="No models found. Pull a model with: ollama pull llama3.2:3b",
-                endpoint=base_url,
-            )
-        
-        discovered_models = []
-        for model_info in models_data:
-            name = model_info.get("name", "unknown")
-            size_bytes = model_info.get("size", 0)
-            
-            # Format size
-            size_str = _format_bytes(size_bytes) if size_bytes else None
-            
-            # Extract metadata
-            details = model_info.get("details", {})
-            family = details.get("family")
-            parameter_size = details.get("parameter_size")
-            quantization = details.get("quantization_level")
-            
-            # Modified time
-            modified = model_info.get("modified_at", "")
-            if modified:
-                # Parse ISO timestamp to readable format
-                try:
-                    from datetime import datetime
-                    dt = datetime.fromisoformat(modified.replace("Z", "+00:00"))
-                    modified = dt.strftime("%Y-%m-%d %H:%M")
-                except:
-                    pass
-            
-            discovered_models.append(
-                DiscoveredModel(
-                    name=name,
-                    size=size_str,
-                    modified=modified,
-                    family=family,
-                    parameter_size=parameter_size,
-                    quantization=quantization,
-                )
-            )
-        
-        return DiscoveryResult(
-            success=True,
-            models=discovered_models,
-            endpoint=base_url,
-        )
-    
-    except requests.exceptions.ConnectionError:
-        return DiscoveryResult(
-            success=False,
-            models=[],
-            error_message=f"Cannot connect to Ollama server at {base_url}. Is Ollama running?",
-            endpoint=base_url,
-        )
-    except requests.exceptions.Timeout:
-        return DiscoveryResult(
-            success=False,
-            models=[],
-            error_message=f"Connection timeout to {base_url}. Server may be slow or unreachable.",
-            endpoint=base_url,
-        )
-    except requests.exceptions.HTTPError as e:
-        return DiscoveryResult(
-            success=False,
-            models=[],
-            error_message=f"HTTP error from Ollama server: {e}",
-            endpoint=base_url,
-        )
-    except Exception as e:
-        return DiscoveryResult(
-            success=False,
-            models=[],
-            error_message=f"Unexpected error: {e}",
-            endpoint=base_url,
-        )
+    """Read an Ollama server's installed model tags and display metadata."""
+    return _local_discovery("ollama", base_url, timeout)
 
 
 def discover_lmstudio_models(base_url: str, timeout: int = 5) -> DiscoveryResult:
-    """
-    Discover models from LM Studio server.
-    
-    Args:
-        base_url: LM Studio server URL (e.g., "http://127.0.0.1:1234/v1")
-        timeout: Request timeout in seconds
-    
-    Returns:
-        DiscoveryResult with discovered models or error
-    """
-    try:
-        from openai import OpenAI
-    except ImportError:
-        return DiscoveryResult(
-            success=False,
-            models=[],
-            error_message="openai library not installed. Install with: pip install openai",
-        )
-    
-    # Normalize URL
-    base_url = base_url.rstrip("/")
-    
-    try:
-        client = OpenAI(base_url=base_url, api_key="lm-studio", timeout=timeout)
-        models_response = client.models.list()
-        
-        models_data = models_response.data
-        
-        if not models_data:
-            return DiscoveryResult(
-                success=True,
-                models=[],
-                error_message="No models loaded. Load a model in LM Studio desktop app.",
-                endpoint=base_url,
-            )
-        
-        discovered_models = []
-        for model_info in models_data:
-            name = model_info.id
-            
-            # LM Studio doesn't provide size info via API
-            # We can only get the model ID
-            discovered_models.append(
-                DiscoveredModel(
-                    name=name,
-                    size=None,
-                    modified=None,
-                )
-            )
-        
-        return DiscoveryResult(
-            success=True,
-            models=discovered_models,
-            endpoint=base_url,
-        )
-    
-    except Exception as e:
-        error_msg = str(e)
-        if "Connection" in error_msg or "connect" in error_msg.lower():
-            return DiscoveryResult(
-                success=False,
-                models=[],
-                error_message=f"Cannot connect to LM Studio at {base_url}. Is the local server running?",
-                endpoint=base_url,
-            )
-        return DiscoveryResult(
-            success=False,
-            models=[],
-            error_message=f"Error discovering LM Studio models: {e}",
-            endpoint=base_url,
-        )
+    """Read the LM Studio server's OpenAI-compatible model list."""
+    return _local_discovery("lmstudio", base_url, timeout)
 
 
 def discover_models(provider_name: str, base_url: str, timeout: int = 5) -> DiscoveryResult:

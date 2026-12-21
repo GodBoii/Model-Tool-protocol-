@@ -45,7 +45,12 @@ def _check_provider(info: ProviderInfo, settings: dict) -> list[DoctorItem]:
                 f"{info.sdk_module} {'installed' if installed else 'missing'}",
             )
         )
-    if info.env_var is not None:
+    if info.name == "llamacpp":
+        items.append(DoctorItem(
+            "llamacpp.credentials", "INFO",
+            f"Optional local server key ({info.env_var}); server access is unverified",
+        ))
+    elif info.env_var is not None:
         provider = "claude" if info.name == "anthropic" else info.name
         present = bool(provider_api_key(settings, provider))
         source = provider_setup_status(settings, provider)

@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 SUPPORTED_TUI_PROVIDERS: tuple[str, ...] = (
     "azure_openai", "xai", "bedrock", "vertex",
-    "huggingface", "deepinfra", "dashscope", "openai_responses",
+    "huggingface", "deepinfra", "dashscope", "nvidia_nim", "digitalocean", "openai_responses",
     "openai",
     "groq",
     "claude",
@@ -104,6 +104,18 @@ def _hosted_builder(provider_name: str) -> _ProviderBuilder:
             kwargs["base_url"] = base_url
         return cls(model=model, api_key=api_key, **kwargs)
     return build
+
+
+def _digitalocean_builder(model, api_key, base_url, provider_options=None):
+    from mtp.providers import DigitalOcean
+
+    return DigitalOcean(model=model, api_key=api_key)
+
+
+def _nvidia_nim_builder(model, api_key, base_url, provider_options=None):
+    from mtp.providers import NvidiaNim
+
+    return NvidiaNim(model=model, api_key=api_key)
 
 
 def _openai_builder(model: str, api_key: str | None, base_url: str | None, provider_options: dict[str, Any] | None = None) -> Any:
@@ -222,6 +234,8 @@ def _lmstudio_builder(model: str, api_key: str | None, base_url: str | None, pro
 PROVIDER_BUILDERS: dict[str, _ProviderBuilder] = {
     **{name: _enterprise_builder(name) for name in ("azure_openai", "xai", "bedrock", "vertex")},
     **{name: _hosted_builder(name) for name in ("huggingface", "deepinfra", "dashscope", "openai_responses")},
+    "digitalocean": _digitalocean_builder,
+    "nvidia_nim": _nvidia_nim_builder,
     "openai": _openai_builder,
     "groq": _groq_builder,
     "claude": _claude_builder,
@@ -249,7 +263,8 @@ def build_tui_provider(selection: ProviderSelection) -> Any:
     except ImportError as e:
         # Provider SDK not installed
         module_name = str(e).split("'")[1] if "'" in str(e) else "unknown"
+        extra = "nvidia-nim" if provider_name == "nvidia_nim" else provider_name
         raise ImportError(
             f"Provider '{provider_name}' requires the '{module_name}' package. "
-            f"Install it with: pip install 'mtpx[{provider_name}]'"
+            f"Install it with: pip install 'mtpx[{extra}]'"
         ) from e

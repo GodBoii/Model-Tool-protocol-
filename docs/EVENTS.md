@@ -33,6 +33,39 @@ Every event includes:
 - Optional run context fields on `run_started`: `user_id`, `session_id`, `metadata`
 - Optional validation field on `run_started`: `input_validation_error`
 
+## Closing a stream early
+
+When ending event consumption early, close the stream explicitly: use
+`contextlib.closing` for `run_events()` or `contextlib.aclosing` for
+`arun_events()`. The lower-level `run_loop_events()` and
+`arun_loop_events()` APIs follow the same contract. Closing releases the run ID even if the only event
+consumed was `run_started`. You can still retrieve queued steering with
+`take_unapplied_steering(run_id)`.
+
+## Summarizing model usage
+
+Use a fresh `RunUsageSummary` for each run. Feed each event once from
+`run_events()` or `arun_events()`; both use the same accumulator.
+
+```python
+from mtp import RunUsageSummary
+
+usage = RunUsageSummary()
+for event in agent.run_events("Summarize these notes"):
+    usage.add_event(event)
+
+print(usage.llm_calls, usage.calls_with_usage)
+print(usage.totals.get("input_tokens"))  # None if not reported; 0 is valid
+```
+
+`llm_calls` counts model response events (including finalization, excluding
+failed requests that produced no response event). `calls_with_usage` counts
+responses with at least one recognized usage metric. `calls_by_metric` shows
+coverage separately for each metric. Totals add values only where the metric
+was reported, so totals with partial coverage are not estimates of whole-run
+usage. The accumulator does not derive total tokens from subtotals, count
+billing cost, or retain response contents.
+
 ## Event types
 
 - `run_started`

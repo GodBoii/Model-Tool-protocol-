@@ -50,13 +50,13 @@ def test_scaffold_cli_is_complete_and_does_not_overwrite(tmp_path, capsys, templ
     assert main(["new", name, "--dir", str(tmp_path), "--template", template]) == 1
 
 
-def test_explicit_entry_with_relative_project_path(tmp_path, monkeypatch, capsys):
+def test_explicit_entry_with_relative_project_path(tmp_path, monkeypatch, capfd):
     project = tmp_path / "fixture"
     project.mkdir()
     (project / "local.py").write_text('print("local fixture ran")\n', encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     assert main(["run", "--path", "fixture", "--entry", "local.py"]) == 0
-    assert "local fixture ran" in capsys.readouterr().out
+    assert "local fixture ran" in capfd.readouterr().out
     assert main(["run", "--path", "fixture", "--entry", "missing.py"]) == 1
     assert main(["run", "--path", str(project / "local.py")]) == 1
 

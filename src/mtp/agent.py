@@ -1978,58 +1978,58 @@ class Agent:
         media_context = self._coerce_media_context(images=images, audios=audios, videos=videos, files=files)
 
         resolved_run_id = run_id or str(uuid4())
-        self._register_run(resolved_run_id)
         events = EventStreamContext(run_id=resolved_run_id)
-        emit_tool_events = self._resolve_stream_tool_events(stream_tool_events)
-        emit_tool_results = self._resolve_stream_tool_results(stream_tool_results)
-        self._sync_autoresearch_state()
-        self._seed_system_messages_if_needed()
-        self._append_message(
-            self._build_user_message(
-                text=serialized_input,
-                images=images,
-                audios=audios,
-                videos=videos,
-                files=files,
-            )
-        )
-        tools = self.registry.list_tools()
-        planning_tools = self._planning_tools(tools)
-        mode_instruction = self._build_mode_system_instruction()
-        system_instructions = [self.system_instructions] if self.system_instructions else []
-        user_instructions = [self.instructions] if self.instructions else []
-        autoresearch_instruction = self._build_autoresearch_system_instruction()
-        research_instructions = [autoresearch_instruction] if autoresearch_instruction else []
-        orchestration_instructions = [mode_instruction] if mode_instruction else []
-        member_agents = self._member_agents_snapshot()
-        direct_tool_names = [tool.name for tool in tools if not tool.name.startswith("agent.member.")]
-        delegation_tool_names = [tool.name for tool in tools if tool.name.startswith("agent.member.")]
-        yield events.emit(
-            "run_started",
-            user_message=serialized_input,
-            max_rounds=max_rounds,
-            tools_available=len(tools),
-            tool_names=[tool.name for tool in tools],
-            direct_tool_names=direct_tool_names,
-            delegation_tool_names=delegation_tool_names,
-            system_instructions=system_instructions,
-            user_instructions=user_instructions,
-            autoresearch=self.autoresearch,
-            research_instructions=research_instructions,
-            orchestration_instructions=orchestration_instructions,
-            member_agents=member_agents,
-            user_id=user_id,
-            session_id=session_id,
-            metadata=metadata or {},
-            input_validation_error=input_validation_error,
-            stream_tool_events=emit_tool_events,
-            stream_tool_results=emit_tool_results if emit_tool_events else False,
-        )
-
-        last_results: list[ToolResult] = []
-        total_tool_calls = 0
         current_round = 0
         try:
+            self._register_run(resolved_run_id)
+            emit_tool_events = self._resolve_stream_tool_events(stream_tool_events)
+            emit_tool_results = self._resolve_stream_tool_results(stream_tool_results)
+            self._sync_autoresearch_state()
+            self._seed_system_messages_if_needed()
+            self._append_message(
+                self._build_user_message(
+                    text=serialized_input,
+                    images=images,
+                    audios=audios,
+                    videos=videos,
+                    files=files,
+                )
+            )
+            tools = self.registry.list_tools()
+            planning_tools = self._planning_tools(tools)
+            mode_instruction = self._build_mode_system_instruction()
+            system_instructions = [self.system_instructions] if self.system_instructions else []
+            user_instructions = [self.instructions] if self.instructions else []
+            autoresearch_instruction = self._build_autoresearch_system_instruction()
+            research_instructions = [autoresearch_instruction] if autoresearch_instruction else []
+            orchestration_instructions = [mode_instruction] if mode_instruction else []
+            member_agents = self._member_agents_snapshot()
+            direct_tool_names = [tool.name for tool in tools if not tool.name.startswith("agent.member.")]
+            delegation_tool_names = [tool.name for tool in tools if tool.name.startswith("agent.member.")]
+            yield events.emit(
+                "run_started",
+                user_message=serialized_input,
+                max_rounds=max_rounds,
+                tools_available=len(tools),
+                tool_names=[tool.name for tool in tools],
+                direct_tool_names=direct_tool_names,
+                delegation_tool_names=delegation_tool_names,
+                system_instructions=system_instructions,
+                user_instructions=user_instructions,
+                autoresearch=self.autoresearch,
+                research_instructions=research_instructions,
+                orchestration_instructions=orchestration_instructions,
+                member_agents=member_agents,
+                user_id=user_id,
+                session_id=session_id,
+                metadata=metadata or {},
+                input_validation_error=input_validation_error,
+                stream_tool_events=emit_tool_events,
+                stream_tool_results=emit_tool_results if emit_tool_events else False,
+            )
+
+            last_results: list[ToolResult] = []
+            total_tool_calls = 0
             for round_idx in self._round_indices(max_rounds):
                 current_round = round_idx
                 if self._is_cancelled(resolved_run_id):
@@ -2336,58 +2336,58 @@ class Agent:
         media_context = self._coerce_media_context(images=images, audios=audios, videos=videos, files=files)
 
         resolved_run_id = run_id or str(uuid4())
-        self._register_run(resolved_run_id)
         events = EventStreamContext(run_id=resolved_run_id)
-        emit_tool_events = self._resolve_stream_tool_events(stream_tool_events)
-        emit_tool_results = self._resolve_stream_tool_results(stream_tool_results)
-        self._sync_autoresearch_state()
-        self._seed_system_messages_if_needed()
-        self._append_message(
-            self._build_user_message(
-                text=serialized_input,
-                images=images,
-                audios=audios,
-                videos=videos,
-                files=files,
-            )
-        )
-        tools = self.registry.list_tools()
-        planning_tools = self._planning_tools(tools)
-        mode_instruction = self._build_mode_system_instruction()
-        system_instructions = [self.system_instructions] if self.system_instructions else []
-        user_instructions = [self.instructions] if self.instructions else []
-        autoresearch_instruction = self._build_autoresearch_system_instruction()
-        research_instructions = [autoresearch_instruction] if autoresearch_instruction else []
-        orchestration_instructions = [mode_instruction] if mode_instruction else []
-        member_agents = self._member_agents_snapshot()
-        direct_tool_names = [tool.name for tool in tools if not tool.name.startswith("agent.member.")]
-        delegation_tool_names = [tool.name for tool in tools if tool.name.startswith("agent.member.")]
-        yield events.emit(
-            "run_started",
-            user_message=serialized_input,
-            max_rounds=max_rounds,
-            tools_available=len(tools),
-            tool_names=[tool.name for tool in tools],
-            direct_tool_names=direct_tool_names,
-            delegation_tool_names=delegation_tool_names,
-            system_instructions=system_instructions,
-            user_instructions=user_instructions,
-            autoresearch=self.autoresearch,
-            research_instructions=research_instructions,
-            orchestration_instructions=orchestration_instructions,
-            member_agents=member_agents,
-            user_id=user_id,
-            session_id=session_id,
-            metadata=metadata or {},
-            input_validation_error=input_validation_error,
-            stream_tool_events=emit_tool_events,
-            stream_tool_results=emit_tool_results if emit_tool_events else False,
-        )
-
-        last_results: list[ToolResult] = []
-        total_tool_calls = 0
         current_round = 0
         try:
+            self._register_run(resolved_run_id)
+            emit_tool_events = self._resolve_stream_tool_events(stream_tool_events)
+            emit_tool_results = self._resolve_stream_tool_results(stream_tool_results)
+            self._sync_autoresearch_state()
+            self._seed_system_messages_if_needed()
+            self._append_message(
+                self._build_user_message(
+                    text=serialized_input,
+                    images=images,
+                    audios=audios,
+                    videos=videos,
+                    files=files,
+                )
+            )
+            tools = self.registry.list_tools()
+            planning_tools = self._planning_tools(tools)
+            mode_instruction = self._build_mode_system_instruction()
+            system_instructions = [self.system_instructions] if self.system_instructions else []
+            user_instructions = [self.instructions] if self.instructions else []
+            autoresearch_instruction = self._build_autoresearch_system_instruction()
+            research_instructions = [autoresearch_instruction] if autoresearch_instruction else []
+            orchestration_instructions = [mode_instruction] if mode_instruction else []
+            member_agents = self._member_agents_snapshot()
+            direct_tool_names = [tool.name for tool in tools if not tool.name.startswith("agent.member.")]
+            delegation_tool_names = [tool.name for tool in tools if tool.name.startswith("agent.member.")]
+            yield events.emit(
+                "run_started",
+                user_message=serialized_input,
+                max_rounds=max_rounds,
+                tools_available=len(tools),
+                tool_names=[tool.name for tool in tools],
+                direct_tool_names=direct_tool_names,
+                delegation_tool_names=delegation_tool_names,
+                system_instructions=system_instructions,
+                user_instructions=user_instructions,
+                autoresearch=self.autoresearch,
+                research_instructions=research_instructions,
+                orchestration_instructions=orchestration_instructions,
+                member_agents=member_agents,
+                user_id=user_id,
+                session_id=session_id,
+                metadata=metadata or {},
+                input_validation_error=input_validation_error,
+                stream_tool_events=emit_tool_events,
+                stream_tool_results=emit_tool_results if emit_tool_events else False,
+            )
+
+            last_results: list[ToolResult] = []
+            total_tool_calls = 0
             for round_idx in self._round_indices(max_rounds):
                 current_round = round_idx
                 if self._is_cancelled(resolved_run_id):

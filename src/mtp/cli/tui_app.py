@@ -2083,7 +2083,10 @@ class MTPApp(App):
         from . import tui as old_tui
 
         probe = self._fresh_state()
-        record = old_tui._load_session_record(probe, arg.strip())
+        try:
+            record = old_tui._load_session_record(probe, arg)
+        except old_tui.AmbiguousSessionID as exc:
+            return str(exc)
         if record is None:
             # Produces the "not found, recent sessions: ..." message.
             return re.sub(r"\033\[[0-9;]*m", "", old_tui._load_session_hierarchical(probe, arg) or "")
@@ -2576,18 +2579,6 @@ class MTPApp(App):
         sessions.sort(key=lambda item: item.updated_at, reverse=True)
         return sessions
 
-    def _find_session_by_partial_id(self, session_id_input: str) -> Any | None:
-        needle = session_id_input.strip().lower()
-        if not needle:
-            return None
-        for record in self._list_saved_sessions():
-            if record.session_id.lower() == needle:
-                return record
-            short_id = record.session_id.split("-")[-1][:8].lower()
-            if short_id == needle or record.session_id.lower().endswith(needle):
-                return record
-        return None
-
     def _format_tool_detail_line(self, detail: dict[str, Any]) -> str:
         dtype = str(detail.get("type") or "detail")
         if dtype == "plan_received":
@@ -2619,7 +2610,13 @@ class MTPApp(App):
         from rich.panel import Panel
         from rich.text import Text
 
-        record = self._find_session_by_partial_id(session_id_input)
+        from .session_lookup import AmbiguousSessionID
+        from .tui import _load_session_record
+
+        try:
+            record = _load_session_record(self._state, session_id_input)
+        except AmbiguousSessionID as exc:
+            return str(exc)
         if record is None:
             return f"Session not found: {session_id_input}"
 
