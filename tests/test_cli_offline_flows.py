@@ -28,11 +28,24 @@ def test_cli_thinking_alias_and_model_override(tmp_path):
     assert load_provider_settings(path)["providers"]["openai"]["model"] == "custom-model"
 
 
-@pytest.mark.parametrize("template", ["minimal", "session-json", "mcp-http"])
-def test_scaffold_cli_is_complete_and_does_not_overwrite(tmp_path, template):
+@pytest.mark.parametrize(
+    ("template", "uses_groq"),
+    [("minimal", True), ("session-json", True), ("mcp-http", False), ("mcp-streamable-http", False)],
+)
+def test_scaffold_cli_is_complete_and_does_not_overwrite(tmp_path, capsys, template, uses_groq):
     name = "cli-fixture"
     assert main(["new", name, "--dir", str(tmp_path), "--template", template]) == 0
-    assert (tmp_path / name / "README.md").is_file()
+    readme = tmp_path / name / "README.md"
+    output = capsys.readouterr().out
+    assert str(readme) in output
+    assert "pip install" not in output
+    setup = readme.read_text(encoding="utf-8")
+    assert "source .venv/bin/activate" in setup
+    assert r".\.venv\Scripts\Activate.ps1" in setup
+    assert ("GROQ_API_KEY" in setup) is uses_groq
+    assert ('python -m pip install -e ".[groq]"' in setup) is uses_groq
+    if not uses_groq:
+        assert "python -m pip install -e .\n" in setup
     assert (tmp_path / name / "pyproject.toml").is_file()
     assert main(["new", name, "--dir", str(tmp_path), "--template", template]) == 1
 

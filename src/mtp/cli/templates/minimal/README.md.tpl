@@ -4,14 +4,25 @@ Minimal MTP agent scaffold.
 
 ## Setup
 
+From this project directory, create a virtual environment:
+
 ```bash
 python -m venv .venv
-.venv\Scripts\activate
-pip install -e .[groq]
-copy .env.example .env
 ```
 
-Set `GROQ_API_KEY` in `.env`.
+Activate it with the command for your shell:
+
+- macOS/Linux (Bash or Zsh): `source .venv/bin/activate`
+- Windows (PowerShell): `.\.venv\Scripts\Activate.ps1`
+
+Then install this project:
+
+```bash
+python -m pip install -e ".[groq]"
+```
+
+Set the `GROQ_API_KEY` environment variable, or copy `.env.example` to `.env` and
+set the key there. The generated app uses Groq and needs the key before it can run.
 
 ## Run
 

@@ -93,16 +93,19 @@ See [TUI Local Inference Guide](TUI_LOCAL_INFERENCE.md) for detailed setup.
 
 ## CLI bootstrap (optional)
 
-You can scaffold a starter project instead of building manually:
+You can generate a starter project without an API key:
 
 ```bash
 mtp new my_agent --template minimal
 cd my_agent
-mtp run
 ```
 
-See full CLI reference:
-- [CLI](CLI.md)
+The generated `README.md` covers setup for your shell. The minimal template
+uses Groq, so install its `groq` extra and set `GROQ_API_KEY` before running
+`mtp run`. To try the SDK without a provider, follow the
+[calculator quickstart](../README.md#sdk-quickstart).
+
+See the [CLI reference](CLI.md) for other templates.
 
 ## 3) Build your first agent
 
