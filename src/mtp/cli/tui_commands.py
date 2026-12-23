@@ -21,6 +21,7 @@ COMMANDS: list[tuple[str, str, str, str]] = [
     ("Exit", "Quit the TUI", "exit", ""),
     ("New Chat", "Open a new chat next to the current one (Ctrl+N)", "new", ""),
     ("Open Chats", "List open chats and their state", "tabs", ""),
+    ("Rename Chat", "Name the current chat", "rename", ""),
     ("Close Chat", "Close the current chat", "close", ""),
     ("Queue", "Show messages waiting for the current reply", "queue", ""),
     ("Clear Queue", "Drop queued messages", "queue", "clear"),
@@ -118,7 +119,7 @@ SLASH_WITH_ARG = {
     "/backend", "/model", "/apikey", "/reasoning", "/mode",
     "/rounds", "/autoresearch", "/research", "/cd", "/load",
     "/open", "/sandbox", "/new", "/reset", "/history", "/codebase", "/details",
-    "/codex", "/close", "/switch", "/queue", "/steer",
+    "/codex", "/close", "/switch", "/queue", "/steer", "/rename",
 }
 
 
@@ -142,7 +143,7 @@ def parse_slash_command(raw: str) -> tuple[str, str] | None:
         "history", "sessions", "load", "backend", "apikey", "models",
         "model", "reasoning", "thinking", "rounds", "codex", "codex-login", "autoresearch",
         "research", "cd", "tools", "details", "sandbox", "codebase", "open",
-        "close", "tabs", "chats", "switch", "queue", "steer",
+        "close", "tabs", "chats", "switch", "queue", "steer", "rename",
     }
     head = raw[1:].split(" ", 1)[0].strip().lower()
     if head in command_heads:

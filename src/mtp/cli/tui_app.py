@@ -367,11 +367,12 @@ class MTPApp(App):
             self._refresh_tabs()
         return f"Closed chat {conv.number}."
 
-    def _tab_label(self, conv: Conversation) -> Text:
+    def _tab_label(self, conv: Conversation, position: int | None = None) -> Text:
         label = Text()
-        position = self._conversations.index(conv) + 1 if conv in self._conversations else conv.number
+        if position is None:
+            position = self._position(conv)
         label.append(f"{position} ", style="dim")
-        label.append(conv.title)
+        label.append(conv.title[:24])
         if conv.running:
             # Static marker: Tabs re-animates its underline on every relabel,
             # so an animated spinner here would keep the UI busy nonstop.
@@ -388,15 +389,19 @@ class MTPApp(App):
             tabs = self.query_one("#conversation-tabs", Tabs)
         except Exception:
             return
-        for conv in self._conversations:
-            label = self._tab_label(conv)
+        for position, conv in enumerate(self._conversations, start=1):
+            key = (position, conv.title[:24], conv.running, conv.unread, conv.last_status, len(conv.queue))
+            if key == conv.tab_label_key:
+                continue
             try:
                 tab = tabs.query_one(f"#{conv.tab_id}", Tab)
             except Exception:
                 continue  # added this frame; labelled on the next refresh
+            label = self._tab_label(conv, position)
             # Relabelling re-animates the underline; skip it when nothing changed.
             if tab.label.plain != label.plain:
                 tab.label = label
+            conv.tab_label_key = key
 
     def _refresh_queue_bar(self) -> None:
         try:
@@ -988,8 +993,9 @@ class MTPApp(App):
             "/open": "Open a session",
             "/new": "Open a new chat (Ctrl+N)",
             "/reset": "Open a new chat",
-            "/tabs": "List open chats",
-            "/switch": "Switch chat (F1..F9 or Alt+Left/Right)",
+            "/tabs": "List open chats, optionally filtering by name",
+            "/rename": "Name the current chat",
+            "/switch": "Switch by position or name",
             "/close": "Close a chat",
             "/queue": "Show or clear queued messages",
             "/steer": "Add a message to the running reply",
@@ -1694,7 +1700,7 @@ class MTPApp(App):
         conv.last_status = result.status
         conv.unread = conv is not self._active
         if conv.unread:
-            title = f"Chat {self._position(conv)}: {conv.title}"
+            title = f"Chat {self._position(conv)}: {conv.title[:24]}"
             if result.status == TURN_FAILED:
                 self.notify(result.error or "Run failed", title=title, severity="error", timeout=6)
             else:
@@ -1939,7 +1945,7 @@ class MTPApp(App):
                 except Exception: pass
             else:
                 self._write_cmd_log(self._load_session_into_tab(arg))
-        elif cmd in {"close", "tabs", "switch", "chats"}:
+        elif cmd in {"close", "tabs", "switch", "chats", "rename"}:
             self._handle_conversation_command(cmd, arg)
         elif cmd == "queue":
             self._handle_queue_command(arg)
@@ -2107,11 +2113,46 @@ class MTPApp(App):
         self._save_session(conv)
         return f"Loaded session {probe.session_id} into chat {self._position(conv)} with {len(probe.transcript)} turns."
 
+    def _rename_current_chat(self, label: str) -> None:
+        if not label:
+            area = self.query_one(InputArea)
+            if not area.text:
+                area.text = "/rename "
+                area.move_cursor((0, len(area.text)))
+                area.focus()
+        if not label or not label.isprintable() or len(label) > 80:
+            self._write_cmd_log("Usage: /rename <label>. Use 1 to 80 printable characters.")
+            return
+        if label != self._state.session_label:
+            self._state.session_label = label
+            self._save_session()
+            self._refresh_tabs()
+            self._refresh_sidebar()
+        self._write_cmd_log(f"Chat {self._position(self._active)} is named {label}.")
+
+    def _chat_positions_named(self, name: str) -> list[int]:
+        needle = name.casefold()
+        exact = []
+        prefixes = []
+        for position, conv in enumerate(self._conversations, 1):
+            title = conv.title.casefold()
+            if title == needle:
+                exact.append(position)
+            elif title.startswith(needle):
+                prefixes.append(position)
+        return exact or prefixes
+
     def _handle_conversation_command(self, cmd: str, arg: str) -> None:
         arg = arg.strip()
+        if cmd == "rename":
+            self._rename_current_chat(arg)
+            return
         if cmd in {"tabs", "chats"}:
             lines = []
+            needle = arg.casefold()
             for position, conv in enumerate(self._conversations, start=1):
+                if needle not in conv.title.casefold():
+                    continue
                 flags = []
                 if conv.running:
                     flags.append("running")
@@ -2122,23 +2163,38 @@ class MTPApp(App):
                 marker = "*" if conv is self._active else " "
                 detail = f"  [{', '.join(flags)}]" if flags else ""
                 lines.append(f"{marker}{position}  {conv.title}  ({conv.state.backend}){detail}")
-            lines.append("F1..F9, Alt+Left/Right, or /switch <n> to switch; Ctrl+N for a new chat; /close [n] to close.")
+            if not lines:
+                self._write_cmd_log("No matching open chats. Use /tabs to list them all.")
+                return
+            lines.append("F1..F9, Alt+Left/Right, or /switch <position or name> to switch; Ctrl+N for a new chat; /close [n] to close.")
             self._write_cmd_log("\n".join(lines))
+            return
+        if cmd == "switch" and not arg:
+            self._write_cmd_log("Usage: /switch <position or name>")
             return
         target = self._active
         if arg:
             try:
                 position = int(arg)
             except ValueError:
-                position = 0
-            if self._conversation_by_position(position) is None:
+                if cmd != "switch":
+                    self._write_cmd_log("Usage: /close [position]")
+                    return
+                positions = self._chat_positions_named(arg)
+                if len(positions) != 1:
+                    if positions:
+                        self._write_cmd_log("Ambiguous name. Use /switch with a position: "
+                                            + ", ".join(map(str, positions)) + ".")
+                    else:
+                        self._write_cmd_log("No matching open chat. Use /tabs to list them.")
+                    return
+                position = positions[0]
+            selected = self._conversation_by_position(position)
+            if selected is None:
                 self._write_cmd_log(f"No chat {arg}. Open chats: 1-{len(self._conversations)}.")
                 return
-            target = self._conversation_by_position(position)  # type: ignore[assignment]
+            target = selected
         if cmd == "switch":
-            if not arg:
-                self._write_cmd_log("Usage: /switch <n>")
-                return
             self._activate(target)
             return
         self._write_cmd_log(self._close_conversation(target))
@@ -2699,8 +2755,9 @@ class MTPApp(App):
         table.add_row("", "/codebase memory", "Enable, disable, or inspect project memory")
         
         table.add_row("Chats", "/new [label]", "Open a new chat; others keep running")
-        table.add_row("", "/tabs", "List open chats")
-        table.add_row("", "/switch <n>", "Switch to chat n")
+        table.add_row("", "/rename <label>", "Name the current chat")
+        table.add_row("", "/tabs [text]", "List or filter open chats")
+        table.add_row("", "/switch <position or name>", "Switch to an open chat")
         table.add_row("", "/close [n]", "Close a chat (not while it runs)")
         table.add_row("", "/queue [clear]", "Show or drop queued messages")
         table.add_row("", "/steer <text>", "Add a message to the running reply (MTP backends)")
@@ -2721,7 +2778,7 @@ class MTPApp(App):
         table.add_column("Value", style="#f4f4f6")
         
         table.add_row("session", s.session_id)
-        table.add_row("label", s.session_label or "(none)")
+        table.add_row("label", Text(s.session_label or "(none)"))
         table.add_row("backend", s.backend)
         table.add_row("model", active_model_name(s))
         if s.backend != "codex":
@@ -2769,11 +2826,11 @@ class MTPApp(App):
         for rec in sessions[:15]:
             tui = rec.metadata.get("tui", {}) if isinstance(rec.metadata, dict) else {}
             tui = tui if isinstance(tui, dict) else {}
-            label = tui.get("session_label", "(unnamed)")
+            label = tui.get("session_label") or "(unnamed)"
             turns = str(tui.get("turn_count", 0))
             sid = rec.session_id.split("-")[-1][:8]
             active = "● ACTIVE" if rec.session_id == self._state.session_id else ""
-            table.add_row(sid, label, turns, active)
+            table.add_row(sid, Text(str(label)), turns, active)
             
         return Panel(table, title="[bold #fbbf24]Saved Sessions[/]", border_style="#3f3f46")
 

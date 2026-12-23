@@ -114,8 +114,9 @@ The sidebar needs at least 80 columns. At smaller widths, use `/status`; the inp
 | Ctrl+N or `/new [label]` | Open a separate chat |
 | F1–F9 | Select chat positions 1–9 |
 | Alt+Left/Right or Ctrl+PageUp/PageDown | Previous/next chat |
-| `/switch <n>` | Select an open chat by position |
-| `/tabs` or `/chats` | Show positions and state |
+| `/rename <label>` | Save a new name for the current chat |
+| `/switch <position or name>` | Select an open chat by number, name, or unique name prefix |
+| `/tabs [text]` or `/chats [text]` | List open chats, optionally filtering their names |
 | `/close [n]` | Close a chat; stop a running chat first |
 | Enter | Submit a message, execute a command, or select a suggestion |
 | Shift+Enter | Insert a newline |
@@ -126,6 +127,10 @@ The sidebar needs at least 80 columns. At smaller widths, use `/status`; the inp
 | Ctrl+Y | Copy the last reply |
 
 Alt+number remains a compatibility binding, but Windows terminal hosts may consume it or lose the modifier. Use F1–F9, the arrow shortcuts, or `/switch`. These select MTP chats rather than terminal-application tabs.
+
+For example, name the current chat with `/rename Release notes`. From another tab, `/switch release n` returns to it. Name matching ignores case and checks the full label, not just the first 24 characters on the tab. An exact name takes priority over a prefix. When two names match, MTP lists their positions instead of switching. Numeric arguments always select positions. Use `/tabs release` to see matching open chats with their original numbers.
+
+A new name can contain spaces and up to 80 printable characters. **Rename Chat** in the command palette puts `/rename ` in an empty composer; it leaves any unsent draft alone. Renaming uses the existing session label on disk; it does not create a session or restart a running reply. Neither filtering nor name selection opens a saved chat. Use `/load` for saved sessions.
 
 Draft text, cursor position, attachments, and input history belong to each chat. Switching restores that chat's draft. Ctrl+W deletes the previous word; it no longer changes sandbox permissions. Ctrl+C remains copy, and Ctrl+X cuts when no reply runs.
 

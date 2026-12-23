@@ -205,6 +205,8 @@ class Conversation:
         self.queue: deque[QueuedPrompt] = deque()
         # Set when a background run finishes; cleared when the tab is shown.
         self.unread = False
+        # Cache only mounted tab presentation, never transcript or provider data.
+        self.tab_label_key: tuple[int, str, bool, bool, str, int] | None = None
         self.last_status = TURN_COMPLETED
         self.draft_text = ""
         self.draft_cursor = (0, 0)
@@ -223,7 +225,7 @@ class Conversation:
     def title(self) -> str:
         label = (self.state.session_label or "").strip()
         if label:
-            return label[:24]
+            return label
         return "New chat" if not self.state.transcript and self.live is None else f"Chat {self.number}"
 
     def end_run(self) -> None:
