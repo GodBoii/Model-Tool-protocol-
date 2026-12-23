@@ -109,11 +109,8 @@ def _read_sqlite_snapshot(path: Path, *, query: str | None = None) -> list[_Sess
             if query is None:
                 rows = _sqlite_counts(conn)
             else:
-                ids = [row[0] for row in conn.execute("SELECT session_id FROM mtp_sessions")]
-                if any(not isinstance(sid, str) or not sid.strip() for sid in ids):
-                    raise ValueError("SQLite session database has an invalid session ID.")
                 try:
-                    selected = resolve_session_id(ids, query)
+                    selected = _sqlite_session_id(conn, query)
                 except AmbiguousSessionID as exc:
                     ambiguity = exc
                     selected = None
@@ -135,6 +132,30 @@ def _read_sqlite_snapshot(path: Path, *, query: str | None = None) -> list[_Sess
             raise ValueError(f"Session record {index} has invalid message or run data.")
         summaries.append(_SessionSummary(sid, _timestamp(created), _timestamp(updated), messages, runs))
     return summaries
+
+
+def _sqlite_session_id(conn: sqlite3.Connection, query: str) -> str | None:
+    key = query.strip()
+    try:
+        exact = conn.execute(
+            "SELECT session_id FROM mtp_sessions WHERE session_id = ? COLLATE BINARY LIMIT 1", (key,)
+        ).fetchone() == (key,)
+    except UnicodeEncodeError:
+        # Unix argv may contain a surrogate that SQLite cannot bind as text.
+        exact = False
+
+    # Even an indexed hit must reject invalid IDs elsewhere in the snapshot.
+    # Only the fallback resolver needs to retain IDs for suffix matching.
+    ids = []
+    invalid_id = False
+    for (session_id,) in conn.execute("SELECT session_id FROM mtp_sessions"):
+        if not isinstance(session_id, str) or not session_id.strip():
+            invalid_id = True
+        elif not exact:
+            ids.append(session_id)
+    if invalid_id:
+        raise ValueError("SQLite session database has an invalid session ID.")
+    return key if exact else resolve_session_id(ids, query)
 
 
 def _sqlite_counts(conn: sqlite3.Connection, *, session_id: str | None = None) -> list[tuple]:

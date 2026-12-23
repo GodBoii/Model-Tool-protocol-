@@ -161,7 +161,8 @@ def test_no_json_capability_has_a_clear_diagnostic(stores, capsys, monkeypatch):
     assert "requires SQLite's JSON functions" in output.err
 
 
-def test_changed_db_discards_results(stores, capsys, monkeypatch):
+@pytest.mark.parametrize("command", [("list",), ("show", "chat-deadbeef001")])
+def test_changed_db_discards_results(stores, capsys, monkeypatch, command):
     sql, _ = stores
     original = sqlite3.connect
     before = sql.db_path.stat()
@@ -223,3 +224,48 @@ def test_show_does_not_count_when_id_is_missing_or_ambiguous(stores, capsys, mon
     assert "Session not found" in capsys.readouterr().err
     assert main(["sessions", "show", "deadbeef", *opts]) == 2
     assert "Ambiguous session ID" in capsys.readouterr().err
+
+
+def test_trimmed_exact_id_skips_fuzzy_matching(stores, capsys, monkeypatch):
+    from mtp.cli import sessions
+
+    sql, _ = stores
+
+    def no_fuzzy_match(*_args):
+        pytest.fail("An exact SQLite ID does not need fuzzy matching")
+
+    monkeypatch.setattr(sessions, "resolve_session_id", no_fuzzy_match)
+    opts = ["--sqlite", str(sql.db_path), "--json"]
+    assert main(["sessions", "show", "  chat-deadbeef001  ", *opts]) == 0
+    assert json.loads(capsys.readouterr().out)["session_id"] == "chat-deadbeef001"
+
+
+@pytest.mark.parametrize("bad_id", ["\u2003\t ", b"not-a-text-id", None], ids=["blank", "blob", "invalid-utf8"])
+def test_exact_show_still_checks_other_ids(stores, capsys, bad_id):
+    sql, _ = stores
+    with closing(sqlite3.connect(sql.db_path)) as conn, conn:
+        if bad_id is None:
+            conn.execute(
+                "UPDATE mtp_sessions SET session_id = CAST(x'FF' AS TEXT) WHERE session_id = ?",
+                ("chat-cafed00d002",),
+            )
+        else:
+            conn.execute("UPDATE mtp_sessions SET session_id = ? WHERE session_id = ?", (bad_id, "chat-cafed00d002"))
+    before = sql.db_path.read_bytes()
+    assert main(["sessions", "show", "chat-deadbeef001", "--sqlite", str(sql.db_path), "--json"]) == 1
+    output = capsys.readouterr()
+    assert output.out == "" and "Cannot read session store" in output.err
+    assert "private-" not in output.err and "not-a-text-id" not in output.err
+    assert sql.db_path.read_bytes() == before
+
+
+def test_sqlite_fallback_handles_transformed_and_unbindable_text(stores, capsys):
+    sql, _ = stores
+    sql.upsert_session(SessionRecord(session_id="Éclair"))
+    opts = ["--sqlite", str(sql.db_path), "--json"]
+    assert main(["sessions", "show", "  ÉCLAIR ", *opts]) == 0
+    assert json.loads(capsys.readouterr().out)["session_id"] == "Éclair"
+    # Python accepts lone surrogates (e.g. filesystem-decoded POSIX argv).
+    assert main(["sessions", "show", "\udcff", *opts]) == 1
+    result = capsys.readouterr()
+    assert result.out == "" and "Session not found" in result.err

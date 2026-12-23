@@ -358,7 +358,8 @@ journal mode. Stop other processes using it before inspecting it. The command
 refuses WAL files or journal sidecars instead of recovering, converting, or
 creating anything. Change checks are best effort, not a safe way to inspect a
 live database. `show` computes counts only for the selected session; `list`
-checks counts for every record.
+checks counts for every record. With an exact, case-sensitive ID, `show`
+validates every session ID without keeping the full ID list in memory.
 
 SQLite inspection requires Python's `sqlite3` module with SQLite's
 [JSON functions](https://sqlite.org/json1.html). Most SQLite builds 3.38 or
