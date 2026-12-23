@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from .catalog_http import _request_json
 
-from .tui_local_providers import discover_models
+from .tui_local_providers import DiscoveryResult, discover_loopback_models, discover_models
 from .tui_settings import ensure_provider_entry, provider_api_key
 
 # These catalogs never need an API key or a configured server URL.
@@ -163,6 +163,19 @@ def _model_ids(provider: str, payload: Any) -> list[str]:
     return ids
 
 
+def _local_catalog_result(source: str, result: DiscoveryResult) -> ModelCatalog:
+    names = tuple(dict.fromkeys(model.name for model in result.models))
+    return ModelCatalog(names, source, datetime.now(timezone.utc).isoformat())
+
+
+def discover_loopback_catalog(provider: str, endpoint: str, *, timeout: int = 8) -> ModelCatalog:
+    source = f"{provider} model API"
+    result = discover_loopback_models(provider, endpoint, timeout)
+    if not result.success:
+        return ModelCatalog(source=source, error=result.error_message or "Could not load local models.")
+    return _local_catalog_result(source, result)
+
+
 def discover_provider_models(provider: str, settings: dict[str, Any], *, timeout: float = 8) -> ModelCatalog:
     """Return a complete bounded catalog, or an error that contains no credentials."""
     source = f"{provider} model API"
@@ -174,8 +187,7 @@ def discover_provider_models(provider: str, settings: dict[str, Any], *, timeout
         result = discover_models(provider, endpoint, timeout=max(1, int(timeout)))
         if not result.success:
             return ModelCatalog(source=source, error="Could not load local models. Check the server endpoint and retry.")
-        names = tuple(dict.fromkeys(model.name for model in result.models))
-        return ModelCatalog(names, source, datetime.now(timezone.utc).isoformat())
+        return _local_catalog_result(source, result)
     endpoint = MODEL_ENDPOINTS.get(provider)
     if endpoint is None:
         return ModelCatalog(source=source, error="MTPX does not integrate model discovery for this provider. Enter a model ID manually.")
@@ -187,7 +199,7 @@ def discover_provider_models(provider: str, settings: dict[str, Any], *, timeout
     if provider in {"huggingface", "deepinfra", "dashscope", "openai_responses"}:
         custom_url = ensure_provider_entry(settings, provider).get("base_url")
         if custom_url:
-            from mtp.providers.compatible_provider import validate_endpoint
+            from ..providers.endpoints import validate_endpoint
             try:
                 endpoint = validate_endpoint(custom_url) + "/models"
             except ValueError:

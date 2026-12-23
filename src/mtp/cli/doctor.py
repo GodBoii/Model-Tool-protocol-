@@ -33,6 +33,23 @@ def _check_dotenv() -> DoctorItem:
     return DoctorItem("python-dotenv", _status(installed), "optional helper for loading .env files")
 
 
+def _check_azure_endpoint(endpoint: object) -> DoctorItem:
+    from ..providers.endpoints import azure_v1_endpoint
+
+    name = "azure_openai.endpoint"
+    if not endpoint:
+        return DoctorItem(name, "WARN", "missing; use provider setup")
+    if isinstance(endpoint, str):
+        try:
+            azure_v1_endpoint(endpoint)
+        except ValueError:
+            pass
+        else:
+            return DoctorItem(name, "OK", "configured")
+    # Keep diagnostics independent of the supplied URL and exception text.
+    return DoctorItem(name, "WARN", "not a resource root or /openai/v1 URL; use provider setup")
+
+
 def _check_provider(info: ProviderInfo, settings: dict) -> list[DoctorItem]:
     from .tui_settings import provider_api_key, provider_setup_status
     items: list[DoctorItem] = []
@@ -67,8 +84,10 @@ def _check_provider(info: ProviderInfo, settings: dict) -> list[DoctorItem]:
     if info.name in {"azure_openai", "bedrock", "vertex"}:
         from .tui_settings import ensure_provider_entry
         entry = ensure_provider_entry(settings, info.name)
+        if info.name == "azure_openai":
+            items.append(_check_azure_endpoint(entry.get("base_url") or os.getenv("AZURE_OPENAI_ENDPOINT")))
         rows = {
-            "azure_openai": {"endpoint":entry.get("base_url") or os.getenv("AZURE_OPENAI_ENDPOINT"), "model":entry.get("model")},
+            "azure_openai": {"model":entry.get("model")},
             "bedrock": {"region":entry.get("region") or os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION"), "model":entry.get("model")},
             "vertex": {"project":entry.get("project") or os.getenv("GOOGLE_CLOUD_PROJECT"), "location":entry.get("location") or os.getenv("GOOGLE_CLOUD_LOCATION"), "model":entry.get("model")},
         }[info.name]

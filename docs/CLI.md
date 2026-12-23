@@ -102,8 +102,10 @@ Checks include:
 - `python-dotenv` availability
 - provider SDK import availability
 - saved TUI keys and provider API-key environment variables, without printing credentials
+- Azure endpoint format: a resource root or its `/openai/v1` URL, not a legacy deployment URL
 
-Returns non-zero if warnings are detected.
+Returns non-zero if warnings are detected. The Azure endpoint check runs locally
+without printing the URL or verifying the deployment, credentials, or account access.
 
 ## `mtp providers list`
 
@@ -155,6 +157,8 @@ List one provider's known model IDs, one per line, without opening the TUI:
 mtp providers models groq
 mtp providers models anthropic --json
 mtp providers models ollama --session-db ./custom-sessions --refresh
+mtp providers models ollama --refresh --base-url http://127.0.0.1:11434
+mtp providers models lmstudio --refresh --base-url http://127.0.0.1:1234/v1
 mtp providers models nvidia_nim --refresh --json --capabilities
 mtp providers models llamacpp --refresh --json --capabilities
 ```
@@ -186,8 +190,15 @@ does not choose a model or contact the server.
 
 Use `--refresh` to request the provider's model metadata for this invocation.
 It does not run inference, download models, or save the result as a new cache.
-Configure the local server endpoint in the TUI first; listing an unauthenticated
-Ollama or LM Studio server does not need its Python SDK. Hosted refresh uses the
+For headless Ollama or LM Studio, add `--base-url` with an HTTP(S) literal
+loopback address (`127.0.0.1` or `[::1]`, not `localhost`). Use the server
+root for Ollama (`GET /api/tags`) and a URL ending in `/v1` for LM Studio
+(`GET /v1/models`). These overrides send no credentials and do not read or
+write TUI settings, follow redirects, or use environment proxies. They
+require an already-running server whose model catalog is available without
+authentication. With no override, the configured endpoints and cached
+choices continue to work as before. Listing models from an unauthenticated
+local server does not require its Python SDK. Hosted refresh uses the
 provider's saved credential or documented environment variable where applicable.
 Providers without a discovery API still support the offline list. A failed
 refresh writes an error to stderr and exits nonzero instead of passing stale

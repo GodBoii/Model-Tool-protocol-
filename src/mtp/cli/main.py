@@ -184,7 +184,10 @@ def _cmd_provider_models(args: argparse.Namespace) -> int:
     import json
     from dataclasses import asdict
     from .providers import get_provider
-    from .tui_model_catalog import ModelCapability, PUBLIC_CATALOGS, discover_provider_models
+    from .tui_local_providers import LOOPBACK_CATALOG_ROOTS
+    from .tui_model_catalog import (
+        ModelCapability, PUBLIC_CATALOGS, discover_loopback_catalog, discover_provider_models,
+    )
     from .tui_settings import (
         ensure_provider_entry, get_provider_models, provider_settings_path, read_provider_settings,
     )
@@ -198,10 +201,11 @@ def _cmd_provider_models(args: argparse.Namespace) -> int:
         return 1
     # TUI settings use the legacy 'claude' key; the external name remains 'anthropic'.
     name = "claude" if info.name == "anthropic" else info.name
-    if args.base_url is not None and (name != "llamacpp" or not args.refresh):
-        print("--base-url is only for llama.cpp model refresh.", file=sys.stderr)
+    has_override = args.base_url is not None
+    if has_override and (not args.refresh or (name != "llamacpp" and name not in LOOPBACK_CATALOG_ROOTS)):
+        print("--base-url is only for llama.cpp, Ollama, or LM Studio model refresh.", file=sys.stderr)
         return 1
-    if name == "llamacpp" or (args.refresh and name in PUBLIC_CATALOGS):
+    if has_override or name == "llamacpp" or (args.refresh and name in PUBLIC_CATALOGS):
         settings = {}
     else:
         try:
@@ -228,7 +232,10 @@ def _cmd_provider_models(args: argparse.Namespace) -> int:
             models = list(llama_metadata)
             source, fetched_at = "llamacpp model API", datetime.now(timezone.utc).isoformat()
     elif args.refresh:
-        result = discover_provider_models(name, settings)
+        result = (
+            discover_loopback_catalog(name, args.base_url)
+            if has_override else discover_provider_models(name, settings)
+        )
         if result.error:
             print(result.error, file=sys.stderr)
             return 1
@@ -463,7 +470,7 @@ def build_parser() -> argparse.ArgumentParser:
     models = providers_sub.add_parser("models", help="Show known model IDs without loading a model.")
     models.add_argument("provider", help="Provider name or alias from 'mtp providers list'.")
     models.add_argument("--refresh", action="store_true", help="Query the provider's metadata API instead of saved settings.")
-    models.add_argument("--base-url", help="Override the literal loopback llama-server URL for this refresh.")
+    models.add_argument("--base-url", help="Literal loopback URL for one llama.cpp, Ollama, or LM Studio refresh.")
     models.add_argument("--json", action="store_true", help="Include catalog source and timestamp as JSON.")
     models.add_argument("--capabilities", action="store_true", help="Include advertised capabilities in JSON, when known.")
     models.add_argument("--session-db", default=str(Path.home() / ".mtp" / "sessions"), help="Location of TUI provider settings.")

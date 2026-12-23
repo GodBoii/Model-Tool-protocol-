@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urlsplit
 
-from .compatible_provider import OpenAICompatibleToolCallingProvider, read_value, validate_endpoint
+from .compatible_provider import OpenAICompatibleToolCallingProvider, read_value
+from .endpoints import has_literal_loopback_route, validate_endpoint
 
 DEFAULT_LLAMACPP_URL = "http://127.0.0.1:9931/v1"
 LLAMACPP_KEY_ENV = "MTP_LLAMA_CPP_API_KEY"
@@ -43,10 +43,7 @@ def _text_timings(raw: Any) -> dict[str, int | float] | None:
 
 def validate_llamacpp_endpoint(url: str) -> str:
     url = validate_endpoint(url)
-    parts = urlsplit(url)
-    literal = "[::1]" if parts.hostname == "::1" else "127.0.0.1"
-    authority = literal if parts.port is None else f"{literal}:{parts.port}"
-    if parts.netloc != authority or parts.path != "/v1":
+    if not has_literal_loopback_route(url, path="/v1"):
         raise ValueError("Use an HTTP(S) literal loopback llama-server URL ending in /v1.")
     return url
 

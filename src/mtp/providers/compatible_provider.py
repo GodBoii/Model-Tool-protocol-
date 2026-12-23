@@ -6,11 +6,9 @@ import asyncio
 import copy
 import json
 import math
-import unicodedata
 from collections.abc import Iterator
 from contextlib import aclosing
 from typing import Any
-from urllib.parse import urlsplit
 
 from ..agent import AgentAction
 from ..async_stream import async_from_sync
@@ -20,46 +18,8 @@ from .common import (
     extract_usage_metrics,
     openai_like_tool_call_plan_payload,
 )
+from .endpoints import validate_endpoint
 from .openai_provider import OpenAIToolCallingProvider
-
-
-def validate_endpoint(url: str) -> str:
-    if (
-        not isinstance(url, str)
-        or not url
-        or any(
-            char.isspace() or unicodedata.category(char) in {"Cc", "Cf"} for char in url
-        )
-        or "\\" in url
-    ):
-        raise ValueError(
-            "base_url must be a nonempty URL without whitespace or controls."
-        )
-    try:
-        parsed = urlsplit(url)
-        port = parsed.port
-    except ValueError as exc:
-        raise ValueError("base_url contains an invalid host or port.") from exc
-    if (
-        parsed.scheme not in {"https", "http"}
-        or not parsed.hostname
-        or "@" in parsed.netloc
-        or "%" in parsed.netloc
-        or "?" in url
-        or "#" in url
-        or parsed.netloc.endswith(":")
-        or port == 0
-    ):
-        raise ValueError(
-            "base_url must be an HTTP(S) endpoint without credentials, query, or fragment."
-        )
-    if parsed.scheme == "http" and parsed.hostname not in {
-        "localhost",
-        "127.0.0.1",
-        "::1",
-    }:
-        raise ValueError("Remote provider endpoints must use HTTPS.")
-    return url.rstrip("/")
 
 
 def read_value(value: Any, name: str, default: Any = None) -> Any:

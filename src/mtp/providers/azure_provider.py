@@ -7,20 +7,9 @@ import inspect
 import os
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
 
-from .compatible_provider import validate_endpoint
+from .endpoints import azure_v1_endpoint
 from .responses_provider import OpenAIResponsesToolCallingProvider
-
-
-def azure_v1_endpoint(endpoint: str) -> str:
-    validated = validate_endpoint(endpoint)
-    parsed = urlsplit(validated)
-    if parsed.path.rstrip("/") not in {"", "/openai/v1"}:
-        raise ValueError(
-            "Azure endpoint must be the resource root or its /openai/v1 endpoint."
-        )
-    return validated if parsed.path.rstrip("/") else validated + "/openai/v1"
 
 
 class AzureOpenAIResponsesToolCallingProvider(OpenAIResponsesToolCallingProvider):

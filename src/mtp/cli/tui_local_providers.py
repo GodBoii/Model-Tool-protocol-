@@ -20,6 +20,7 @@ from .catalog_http import _request_json
 # ── Provider Type Classification ─────────────────────────────────────────────
 
 LOCAL_CAPABLE_PROVIDERS = {"ollama", "lmstudio"}
+LOOPBACK_CATALOG_ROOTS = {"ollama": "", "lmstudio": "/v1"}
 CLOUD_ONLY_PROVIDERS = {
     "azure_openai", "xai", "bedrock", "vertex",
     "huggingface", "deepinfra", "dashscope", "nvidia_nim", "digitalocean", "openai_responses", "xiaomi",
@@ -79,12 +80,14 @@ class DiscoveryResult:
     endpoint: str | None = None
 
 
-def _local_catalog(base_url: str, suffix: str, field: str, timeout: int) -> list:
+def _local_catalog(base_url: str, suffix: str, field: str, timeout: int, *, direct: bool) -> list:
     parts = urlsplit(base_url)
     if (parts.scheme not in {"http", "https"} or not parts.hostname or
             parts.username is not None or parts.password is not None or parts.query or parts.fragment):
         raise ValueError("Expected an HTTP(S) server URL without embedded credentials or query.")
-    payload = _request_json(base_url.rstrip("/") + suffix, {"Accept": "application/json"}, timeout)
+    payload = _request_json(
+        base_url.rstrip("/") + suffix, {"Accept": "application/json"}, timeout, direct=direct,
+    )
     if not isinstance(payload, dict) or not isinstance(payload.get(field), list):
         raise ValueError("Expected a model list.")
     return payload[field]
@@ -118,14 +121,14 @@ def _ollama_model(row: dict[str, Any]) -> DiscoveredModel:
     )
 
 
-def _local_discovery(provider: str, base_url: str, timeout: int) -> DiscoveryResult:
+def _local_discovery(provider: str, base_url: str, timeout: int, *, direct: bool = False) -> DiscoveryResult:
     # Listing models is a metadata GET: no inference client, credentials, or model load.
     try:
         if provider == "ollama":
-            rows = _local_catalog(base_url, "/api/tags", "models", timeout)
+            rows = _local_catalog(base_url, "/api/tags", "models", timeout, direct=direct)
             models = [_ollama_model(row) for row in rows]
         else:
-            rows = _local_catalog(base_url, "/models", "data", timeout)
+            rows = _local_catalog(base_url, "/models", "data", timeout, direct=direct)
             models = [DiscoveredModel(name=_model_name(row, "id")) for row in rows]
     except HTTPError as exc:
         # Response bodies and endpoint URLs may contain sensitive provider details.
@@ -138,6 +141,24 @@ def _local_discovery(provider: str, base_url: str, timeout: int) -> DiscoveryRes
     else:
         return DiscoveryResult(True, models, endpoint=base_url.rstrip("/"))
     return DiscoveryResult(False, [], error_message=error, endpoint=base_url)
+
+
+def discover_loopback_models(provider: str, base_url: str, timeout: int) -> DiscoveryResult:
+    """List models at a caller-selected literal loopback endpoint, without settings."""
+    from ..providers.endpoints import has_literal_loopback_route, validate_endpoint
+
+    path = LOOPBACK_CATALOG_ROOTS.get(provider)
+    if path is None:
+        return DiscoveryResult(False, [], error_message="Provider does not accept a loopback override.")
+    try:
+        endpoint = validate_endpoint(base_url)
+    except ValueError:
+        endpoint = None
+    if endpoint is not None and has_literal_loopback_route(endpoint, path=path):
+        return _local_discovery(provider, endpoint, timeout, direct=True)
+    route = "ending in /v1" if path else "without a path"
+    error = f"Use an HTTP(S) literal loopback {provider} URL {route}."
+    return DiscoveryResult(False, [], error_message=error)
 
 
 def discover_ollama_models(base_url: str, timeout: int = 5) -> DiscoveryResult:
