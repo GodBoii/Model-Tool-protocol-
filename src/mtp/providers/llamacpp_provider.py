@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import closing
 from typing import Any
 
 from .compatible_provider import OpenAICompatibleToolCallingProvider, read_value
@@ -131,6 +133,49 @@ class LlamaCppToolCallingProvider(OpenAICompatibleToolCallingProvider):
                 or not isinstance(text, str) or not text.strip()):
             raise ValueError("llama-server returned a non-text or tool reply.")
         return text, response
+
+    def stream_text(self, prompt: str, *, on_text: Callable[[str], None]) -> dict[str, int | float] | None:
+        """Deliver provisional assistant text without buffering it. Return timings only on success.
+
+        A normal return requires one nonempty reply ending in a stop marker.
+        An exception (including one from the consumer) closes the stream; the
+        consumer must then discard any text it already received.
+        """
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("A nonempty text prompt is required.")
+        request = self._request([{"role": "user", "content": prompt}], [], stream=True)
+        stopped = has_text = False
+        timings = None
+        with closing(self._client.chat.completions.create(**request)) as stream:
+            for chunk in stream:
+                choices = read_value(chunk, "choices")
+                raw_timings = read_value(chunk, "timings")
+                if raw_timings is not None:
+                    timings = _text_timings(raw_timings) or timings
+                if stopped and choices == [] and read_value(chunk, "usage") is not None:
+                    continue  # A usage-only trailer is not a second completion.
+                if not isinstance(choices, list) or len(choices) != 1 or stopped:
+                    raise ValueError("Expected a single streamed text choice.")
+                choice = choices[0]
+                delta = read_value(choice, "delta")
+                finish = read_value(choice, "finish_reason")
+                index = read_value(choice, "index")
+                if (type(index) is not int or index != 0 or finish not in (None, "stop")
+                        or not (isinstance(delta, dict) or hasattr(delta, "content"))
+                        or read_value(delta, "role") not in (None, "assistant")
+                        or any(read_value(delta, key) for key in ("tool_calls", "function_call", "audio", "refusal"))):
+                    raise ValueError("llama-server returned an incomplete or non-text stream.")
+                text = read_value(delta, "content")
+                if text is not None:
+                    if not isinstance(text, str):
+                        raise ValueError("Expected a text delta.")
+                    if text:
+                        has_text = has_text or bool(text.strip())
+                        on_text(text)
+                stopped = finish == "stop"
+        if not stopped or not has_text:
+            raise ValueError("llama-server did not finish a nonempty text stream.")
+        return timings
 
     def _request(self, messages, tools, *, stream=False):
         request = super()._request(messages, tools, stream=stream)

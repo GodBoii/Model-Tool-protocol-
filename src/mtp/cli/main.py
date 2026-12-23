@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-import subprocess
 import sys
 from typing import TYPE_CHECKING, Iterable
 
 # Subcommand implementations are imported inside their handlers so that one
 # command does not pay for the others (the TUI pulls in Textual, for example).
-from .scaffold import VALID_TEMPLATES
+from ._template_names import VALID_TEMPLATES
 
 if TYPE_CHECKING:
     from ..codebase import CodebaseMemory
@@ -77,6 +76,8 @@ def _resolve_entrypoint(path: Path, explicit: str | None) -> Path:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    import subprocess
+
     project_path = Path(args.path)
     if not project_path.exists():
         print(f"Path does not exist: {project_path}", file=sys.stderr)
@@ -374,6 +375,14 @@ def _cmd_local_chat(args: argparse.Namespace) -> int:
 
     try:
         return run_local_chat(args)
+    except BrokenPipeError:
+        # A pipeline consumer closed early. Do not retry a failed buffer
+        # flush during interpreter shutdown or print an exception traceback.
+        try:
+            sys.stdout.close()
+        except BrokenPipeError:
+            pass
+        return 1
     except KeyboardInterrupt:
         print("Local chat interrupted.", file=sys.stderr)
         return 130
@@ -399,6 +408,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     chat.add_argument("--timings", action="store_true",
                       help="Print one JSON timing summary to stderr after a successful reply.")
+    chat.add_argument("--format", choices=("text", "json", "jsonl"), default="text",
+                      help="Reply format: text (default), one complete JSON object, or streamed JSON lines.")
+    chat.add_argument("--stream", action="store_true",
+                      help="Flush text as it arrives; failures can leave partial output. Implicit with --format jsonl.")
     chat.set_defaults(handler=_cmd_local_chat)
 
     new_cmd = sub.add_parser("new", help="Create a new MTP project from a template.")

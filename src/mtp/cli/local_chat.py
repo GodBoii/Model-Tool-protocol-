@@ -8,7 +8,11 @@ import json
 import os
 import sys
 from time import perf_counter
+from typing import TYPE_CHECKING
 import unicodedata
+
+if TYPE_CHECKING:
+    from ..providers.llamacpp_provider import LlamaCppToolCallingProvider
 
 _MAX_PROMPT_BYTES = 64 * 1024
 
@@ -31,6 +35,8 @@ def _prompt(args: argparse.Namespace) -> str:
 def _display(text: str) -> str:
     # Keep normal Unicode, tabs and newlines. Never pass model-generated terminal
     # controls (including ESC/OSC) or bidi overrides through the console.
+    if text.isascii() and text.isprintable():
+        return text
     return "".join(
         ascii(c)[1:-1] if (c not in "\t\n" and unicodedata.category(c) == "Cc")
         or unicodedata.bidirectional(c) in {"RLO", "LRO", "RLE", "LRE", "PDF", "RLI", "LRI", "FSI", "PDI"} else c
@@ -48,7 +54,35 @@ def _is_timeout(error: Exception) -> bool:
     return isinstance(error, APITimeoutError)
 
 
+def _write_stream(provider: LlamaCppToolCallingProvider, prompt: str, *, jsonl: bool, timings: bool) -> dict | None:
+    started = perf_counter() if timings else None
+    first_ms = None
+
+    def emit(text: str) -> None:
+        nonlocal first_ms
+        if started is not None and first_ms is None:
+            first_ms = round((perf_counter() - started) * 1000, 3)
+        if jsonl:
+            print(json.dumps({"type": "text", "text": text}, separators=(",", ":")), flush=True)
+        else:
+            print(_display(text), end="", flush=True)
+
+    server_timings = provider.stream_text(prompt, on_text=emit)
+    if started is None:
+        return None
+    return {
+        "client_elapsed_ms": round((perf_counter() - started) * 1000, 3),
+        "client_first_text_ms": first_ms,
+        "server": server_timings,
+    }
+
+
 def run_local_chat(args: argparse.Namespace) -> int:
+    if args.stream and args.format == "json":
+        print("--stream needs text or jsonl output; json requires a complete reply.", file=sys.stderr)
+        return 1
+    streaming = args.stream or args.format == "jsonl"
+
     from ..providers.llamacpp_provider import DEFAULT_LLAMACPP_URL, LLAMACPP_KEY_ENV, validate_llamacpp_endpoint
 
     if not args.model.strip() or any(unicodedata.category(c) == "Cc" for c in args.model):
@@ -91,7 +125,9 @@ def run_local_chat(args: argparse.Namespace) -> int:
             max_tokens=args.max_tokens,
             timeout_seconds=args.timeout_seconds,
         )) as provider:
-            if args.timings:
+            if streaming:
+                report = _write_stream(provider, prompt, jsonl=args.format == "jsonl", timings=args.timings)
+            elif args.timings:
                 started = perf_counter()
                 reply, server_timings = provider.complete_text_with_timings(prompt)
                 report = {
@@ -104,6 +140,8 @@ def run_local_chat(args: argparse.Namespace) -> int:
         print('Install the local provider extra: python -m pip install "mtpx[llamacpp]".', file=sys.stderr)
         return 1
     except Exception as exc:
+        if isinstance(exc, BrokenPipeError):
+            raise
         # Transport exceptions can contain the full body, prompt or credentials.
         status = getattr(exc, "status_code", None)
         if _is_timeout(exc):
@@ -114,8 +152,15 @@ def run_local_chat(args: argparse.Namespace) -> int:
         else:
             print("Local chat failed. Check the server, model and token budget. A complete text-only reply is required.",
                   file=sys.stderr)
+        if streaming:
+            print("Discard any partial streamed output.", file=sys.stderr)
         return 1
-    print(_display(reply))
+    if streaming:
+        print('{"type":"done"}' if args.format == "jsonl" else "", flush=True)
+    elif args.format == "json":
+        print(json.dumps({"text": reply}, separators=(",", ":")))
+    else:
+        print(_display(reply))
     if report is not None:
         print(json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False), file=sys.stderr)
     return 0

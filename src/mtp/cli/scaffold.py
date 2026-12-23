@@ -4,10 +4,10 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from ._template_names import VALID_TEMPLATES
+
 
 TEMPLATE_ROOT = Path(__file__).resolve().parent / "templates"
-
-VALID_TEMPLATES = {"offline-plan", "minimal", "mcp-http", "mcp-streamable-http", "session-json"}
 
 
 @dataclass(frozen=True, slots=True)

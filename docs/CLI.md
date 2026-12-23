@@ -230,16 +230,16 @@ process listings. The default output budget is 256 tokens (`--max-tokens 1..4096
 For a slower server, set `--timeout-seconds 120`, for example. The default
 is 60 seconds; the allowed range is 1–600 seconds. This configures the SDK's
 per-operation network timeout, not a total wall-clock deadline or a server
-generation limit. A timeout prints no model text, exits with status 1, and
-does not retry. Ctrl+C exits with status 130. The local server may continue
+generation limit. A timeout exits with status 1 and does not retry. Ctrl+C
+exits with status 130. The local server may continue
 processing after the client stops waiting.
-Only a completed assistant text reply is printed. A structured tool request,
+By default only a completed assistant text reply is printed. A structured tool request,
 non-text reply, error or token cutoff fails without printing partial output
 or running a tool. Terminal control characters are escaped. This is not the
 agent TUI and not a multi-turn conversation.
 
 Use `--timings` to print a single JSON object to stderr after a successful
-reply; stdout stays text-only. `client_elapsed_ms` measures the client-side
+reply; stdout stays in the selected format. `client_elapsed_ms` measures the client-side
 request and reply parsing, not time to first token. The `server` object
 contains numeric measurements reported by
 [llama-server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md):
@@ -249,6 +249,43 @@ contains numeric measurements reported by
 omitted; `server` is `null` when no supported measurements are available.
 The flag does not make an extra request or save the output. No timing object
 is printed on a failed or incomplete reply.
+
+### Streaming and scripts
+
+| Options | stdout | On an incomplete response |
+| --- | --- | --- |
+| (default) | Complete, terminal-safe text | No reply |
+| `--format json` | One JSON object with a `text` string | No reply |
+| `--stream` | Terminal-safe text, flushed as it arrives | Previously printed text cannot be retracted |
+| `--format jsonl` | One JSON object per line, flushed as it arrives | May have text records, but no `done` |
+
+```bash
+mtp local-chat --model my-exact-alias --prompt 'Suggest three titles' --stream --timings
+printf '%s' 'Suggest a title' | mtp local-chat --model my-exact-alias --stdin --format json
+```
+
+JSON outputs preserve the original text, including line breaks, **inside JSON
+strings**. JSONL records look like `{"type":"text","text":"Hello"}` followed
+on success by `{"type":"done"}`. Concatenate only the `text` values. A chunk
+is not necessarily one token; role, reasoning, tool and usage data are not
+printed. Check the process exit status **and** the final `done` record before
+using a streamed result as complete. In a shell pipeline, make sure you check
+the producer's exit status, not just the consumer's.
+
+Streaming requests use the same single loopback call, timeout and output
+token budget. The CLI does not retain previous deltas. `--timings` adds
+`client_first_text_ms` in the streaming modes: time from the request start
+to the first nonempty text delta, excluding CLI and SDK startup. This measures
+when text becomes available, not model token throughput. `--stream --format
+json` is rejected: one complete document and a partial stream are different
+contracts.
+
+This headless workflow draws on [Codex non-interactive
+mode](https://developers.openai.com/codex/noninteractive/), [OpenCode
+run](https://opencode.ai/docs/cli/) and [Claude Code print-mode output
+formats](https://code.claude.com/docs/en/cli-reference). These are workflow
+references, not interchangeable event formats. MTPX local chat stays
+text-only and does not start an agent or background daemon.
 
 ## `mtp codebase memory`
 
