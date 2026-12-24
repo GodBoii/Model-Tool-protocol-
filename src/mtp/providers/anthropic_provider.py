@@ -367,7 +367,20 @@ class AnthropicToolCallingProvider(ProviderAdapter):
             if self.temperature != 0.0:
                 raise ValueError("The installed Anthropic SDK does not support temperature.")
             request = {k: v for k, v in request.items() if k != "temperature"}
-        return self._client.messages.create(**request)
+        response = self._client.messages.create(**request)
+        stop = getattr(response, "stop_reason", None)
+        if stop in ("max_tokens", "model_context_window_exceeded", "pause_turn"):
+            raise ValueError(f"Anthropic response is incomplete (stop reason: {stop}).")
+        if stop == "refusal":
+            raise ValueError("Anthropic declined the request (stop reason: refusal).")
+        if stop not in ("end_turn", "stop_sequence", "tool_use"):
+            raise ValueError("Anthropic returned a missing or unsupported stop reason.")
+        has_calls = any(block.type == "tool_use" for block in response.content)
+        if (stop == "tool_use") != has_calls:
+            raise ValueError("Anthropic stop reason does not match its tool-use blocks.")
+        if has_calls and not request.get("tools"):
+            raise ValueError("Anthropic requested tools when none were offered.")
+        return response
 
     async def anext_action(self, messages: list[dict[str, Any]], tools: list[ToolSpec]) -> AgentAction:
         return await asyncio.to_thread(self.next_action, messages, tools)

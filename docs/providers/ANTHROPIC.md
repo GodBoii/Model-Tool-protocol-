@@ -145,6 +145,17 @@ print(reply)
 - Anthropic uses a different internal message format (block-based with `tool_use` and `tool_result` content types), but MTP normalizes everything to the same event stream and `ExecutionPlan` semantics.
 - System prompts are sent as the `system` parameter, not as a message role.
 
+## Incomplete turns
+
+The Messages API's stop reason determines whether a reply is complete or has
+requested a local tool. MTP accepts `end_turn` and `stop_sequence` as final text
+turns, and `tool_use` only with tool-use blocks and tools on offer. Incomplete
+or refused responses (`max_tokens`, `model_context_window_exceeded`,
+`pause_turn`, `refusal`) raise a `ValueError` instead of executing partial
+tool calls or returning a misleading completion. MTP does not automatically
+retry or continue these requests; see Anthropic's
+[stop reason guide](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons).
+
 ## Source
 
 `src/mtp/providers/anthropic_provider.py`

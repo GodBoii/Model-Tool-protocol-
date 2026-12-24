@@ -49,6 +49,7 @@ def provider_response(provider: str, dependent: bool):
     ]
     if provider == "anthropic":
         return NS(
+            stop_reason="tool_use",
             content=[
                 NS(
                     type="tool_use",
