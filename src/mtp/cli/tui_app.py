@@ -19,6 +19,7 @@ import dataclasses
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.widgets import ContentSwitcher, OptionList, RichLog, Tab, Tabs
+from textual.widgets.option_list import Option
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
@@ -49,7 +50,7 @@ from .tui_codex_backend import CodexRunHandle
 from .tui_conversation import Conversation, LiveTurn, QueuedPrompt
 from .tui_widgets.queue_bar import QueueBar  # mounted inside InputPanel
 from .tui_indexes import (
-    FILE_INDEX_MAX_AGE, BackgroundIndex, FileList, FileSignature, SessionSummary,
+    FILE_INDEX_MAX_AGE, BackgroundIndex, FileList, FileSignature, SessionCatalog,
     file_signature, load_session_summaries, scan_workspace_files,
 )
 from .tui_live_events import LiveEvent, LiveEventBatcher
@@ -224,8 +225,8 @@ class MTPApp(App):
             max_age=FILE_INDEX_MAX_AGE,
             name="mtp-file-index",
         )
-        self._session_index: BackgroundIndex[FileSignature, list[SessionSummary]] = BackgroundIndex(
-            load_session_summaries,
+        self._session_index: BackgroundIndex[tuple[FileSignature, str | None], SessionCatalog] = BackgroundIndex(
+            lambda key: load_session_summaries(key[0], user_id=key[1]),
             on_ready=lambda: self.post_message(IndexReady()),
             name="mtp-session-index",
         )
@@ -764,7 +765,10 @@ class MTPApp(App):
         parsed = parse_slash_command(raw)
         if parsed is not None:
             cmd, arg = parsed
-            self._dispatch_command(cmd, arg)
+            if event.selected_session_id is not None and cmd in {"load", "open"}:
+                self._dispatch_command(cmd, event.selected_session_id, exact_session=True)
+            else:
+                self._dispatch_command(cmd, arg)
             # We return early. Attachments remain pending for the next actual prompt.
             return
 
@@ -909,9 +913,11 @@ class MTPApp(App):
             parts = current_line.split()
             if len(parts) > 1 or (len(parts) == 1 and current_line.endswith(" ")):
                 cmd = parts[0][1:].lower()
-                partial = current_line.split(maxsplit=1)[1].lower() if len(parts) > 1 else ""
-                if len(parts) <= 2 or cmd == "codebase":
+                partial = current_line.split(maxsplit=1)[1] if len(parts) > 1 else ""
+                if cmd in {"load", "open", "sessions"}:
                     self._show_command_argument_suggestions(cmd, partial)
+                elif len(parts) <= 2 or cmd == "codebase":
+                    self._show_command_argument_suggestions(cmd, partial.lower())
                 else:
                     try: self.query_one("#suggestion-list", OptionList).remove_class("visible")
                     except Exception: pass
@@ -1037,14 +1043,20 @@ class MTPApp(App):
             matches = [m for m in options if partial in m.lower()]
         elif cmd in ("load", "sessions", "open"):
             signature = file_signature(self._state.session_store.file_path)
-            summaries = (self._session_index.get(signature) if signature is not None else None) or []
-            for summary in summaries:
-                if partial in summary.search_text():
-                    display = summary.short_id
-                    if summary.label:
-                        display += f"{_SUGGESTION_SEPARATOR}{summary.label}"
-                    display += f"  ({summary.turns} turns)"
-                    matches.append(display)
+            catalog = self._session_index.get((signature, self._state.user_id)) if signature else None
+            options = self.query_one("#suggestion-list", OptionList)
+            options.clear_options()
+            if catalog is not None:
+                choices = []
+                for row in catalog.matching(partial):
+                    label = f"{_SUGGESTION_SEPARATOR}{row.label}" if row.label else ""
+                    prompt = f"{_ARG_SUGGESTION_PREFIX}{row.session_id}{label}  ({row.turns} turns)"
+                    # Keep saved text literal. Never parse a displayed label as an ID.
+                    preview = "".join(c if c.isprintable() else "�" for c in prompt)
+                    choices.append(Option(Text(preview), id=row.session_id))
+                options.add_options(choices)
+            options.set_class(bool(options.option_count), "visible")
+            return
         elif cmd == "mode":
             from .tui_harness_policy import HARNESS_MODES
             matches = [m for m in HARNESS_MODES if partial in m.lower()]
@@ -1121,6 +1133,17 @@ class MTPApp(App):
         current_line = lines[cursor_row][:cursor_col]
         words = current_line.split()
         
+        if event.option_id is not None:
+            # Session options carry the stable, complete ID separately from display text.
+            cmd = words[0].lower() if words else ""
+            if cmd in {"/load", "/sessions", "/open"}:
+                input_area.text = ""
+                command = "/open" if cmd == "/open" else "/load"
+                input_area.post_message(InputArea.Submitted(
+                    f"{command} {event.option_id}", selected_session_id=event.option_id,
+                ))
+            return
+
         if selected.startswith(_ARG_SUGGESTION_PREFIX):
             val = selected[len(_ARG_SUGGESTION_PREFIX):].split()[0]
             parts = current_line.split()
@@ -1736,7 +1759,7 @@ class MTPApp(App):
         else:
             self.notify("No response to copy.", severity="warning")
 
-    def _dispatch_command(self, cmd: str, arg: str) -> None:
+    def _dispatch_command(self, cmd: str, arg: str, *, exact_session: bool = False) -> None:
         """Route a command name + argument to the appropriate handler."""
         cmd_log = self.query_one("#cmd-log", RichLog)
         cmd_log.clear()
@@ -1944,7 +1967,7 @@ class MTPApp(App):
                 try: self.query_one("#suggestion-list", OptionList).focus()
                 except Exception: pass
             else:
-                self._write_cmd_log(self._load_session_into_tab(arg))
+                self._write_cmd_log(self._load_session_into_tab(arg, exact_only=exact_session))
         elif cmd in {"close", "tabs", "switch", "chats", "rename"}:
             self._handle_conversation_command(cmd, arg)
         elif cmd == "queue":
@@ -1955,7 +1978,7 @@ class MTPApp(App):
             if not arg:
                 chat_log.add_command_result("Usage: /open <session_id>")
             else:
-                chat_log.add_system_message(self._build_session_open_text(arg))
+                chat_log.add_system_message(self._build_session_open_text(arg, exact_only=exact_session))
         elif cmd == "codex":
             self._handle_codex_auth(arg, chat_log)
         elif cmd == "codex-login":
@@ -2092,16 +2115,18 @@ class MTPApp(App):
             "backend switch", lambda: prepare_backend_switch(state, provider_name), done,
         )
 
-    def _load_session_into_tab(self, arg: str) -> str:
+    def _load_session_into_tab(self, arg: str, *, exact_only: bool = False) -> str:
         """Open a saved session in its own chat, or switch to it if already open."""
         from . import tui as old_tui
 
         probe = self._fresh_state()
         try:
-            record = old_tui._load_session_record(probe, arg)
+            record = old_tui._load_session_record(probe, arg, exact_only=exact_only)
         except old_tui.AmbiguousSessionID as exc:
             return str(exc)
         if record is None:
+            if exact_only:
+                return "That saved session is no longer available."
             # Produces the "not found, recent sessions: ..." message.
             return re.sub(r"\033\[[0-9;]*m", "", old_tui._load_session_hierarchical(probe, arg) or "")
         already_open = next((c for c in self._conversations if c.state.session_id == record.session_id), None)
@@ -2109,8 +2134,9 @@ class MTPApp(App):
             self._activate(already_open)
             return f"Session {record.session_id} is already open in chat {self._position(already_open)}."
         old_tui._load_session_into_state(probe, record)
+        # Opening an existing record isn't an edit. In particular, don't claim an
+        # ownerless legacy session or change its recency simply by browsing.
         conv = self._open_conversation(probe)
-        self._save_session(conv)
         return f"Loaded session {probe.session_id} into chat {self._position(conv)} with {len(probe.transcript)} turns."
 
     def _rename_current_chat(self, label: str) -> None:
@@ -2628,20 +2654,9 @@ class MTPApp(App):
     # ── Text builders ────────────────────────────────────────────────────
 
     def _list_saved_sessions(self) -> list[Any]:
-        import json
-        from mtp import SessionRecord
+        from .tui import _list_saved_sessions
 
-        sessions: list[SessionRecord] = []
-        if not self._state.session_store.file_path.exists():
-            return sessions
-        rows = json.loads(self._state.session_store.file_path.read_text(encoding="utf-8"))
-        if not isinstance(rows, list):
-            return sessions
-        for row in rows:
-            if isinstance(row, dict):
-                sessions.append(SessionRecord.from_dict(row))
-        sessions.sort(key=lambda item: item.updated_at, reverse=True)
-        return sessions
+        return _list_saved_sessions(self._state.session_store, user_id=self._state.user_id)
 
     def _format_tool_detail_line(self, detail: dict[str, Any]) -> str:
         dtype = str(detail.get("type") or "detail")
@@ -2669,7 +2684,7 @@ class MTPApp(App):
             return f"finish {tool_name} call_id={call_id} success={success} cached={cached}"
         return str(detail)
 
-    def _build_session_open_text(self, session_id_input: str) -> Any:
+    def _build_session_open_text(self, session_id_input: str, *, exact_only: bool = False) -> Any:
         from rich.console import Group
         from rich.panel import Panel
         from rich.text import Text
@@ -2678,11 +2693,11 @@ class MTPApp(App):
         from .tui import _load_session_record
 
         try:
-            record = _load_session_record(self._state, session_id_input)
+            record = _load_session_record(self._state, session_id_input, exact_only=exact_only)
         except AmbiguousSessionID as exc:
             return str(exc)
         if record is None:
-            return f"Session not found: {session_id_input}"
+            return "That saved session is no longer available." if exact_only else f"Session not found: {session_id_input}"
 
         tui_meta = record.metadata.get("tui", {}) if isinstance(record.metadata, dict) else {}
         tui_meta = tui_meta if isinstance(tui_meta, dict) else {}

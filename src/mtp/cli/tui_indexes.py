@@ -12,8 +12,11 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
-from typing import Callable, Generic, Hashable, TypeVar
+from typing import Callable, Generic, Hashable, Iterable, TypeVar
+
+from ..session_store import _session_user_matches
 
 K = TypeVar("K", bound=Hashable)
 T = TypeVar("T")
@@ -131,13 +134,28 @@ def scan_workspace_files(cwd: Path, *, max_files: int = MAX_INDEXED_FILES) -> Fi
 
 @dataclass(frozen=True, slots=True)
 class SessionSummary:
-    short_id: str
+    session_id: str
     label: str
     turns: int
-    updated_at: str
+    search_key: str
 
-    def search_text(self) -> str:
-        return f"{self.short_id} {self.label}".lower()
+
+class SessionCatalog:
+    """Owner-scoped summaries in descending update order; no transcript data."""
+
+    def __init__(self, newest_first: Iterable[SessionSummary]) -> None:
+        self._by_id = {row.session_id: row for row in newest_first}
+
+    def matching(self, query: str, *, limit: int = 30) -> list[SessionSummary]:
+        if limit <= 0:
+            return []
+        # Typing a complete ID must not select a newer substring or label.
+        exact = self._by_id.get(query)
+        if exact is not None:
+            return [exact]
+        needle = query.casefold()
+        rows = (row for row in self._by_id.values() if needle in row.search_key)
+        return list(islice(rows, limit))
 
 
 FileSignature = tuple[str, int, int]
@@ -152,24 +170,28 @@ def file_signature(path: Path) -> FileSignature | None:
     return (str(path), stat.st_mtime_ns, stat.st_size)
 
 
-def load_session_summaries(signature: FileSignature, *, limit: int = 30) -> list[SessionSummary]:
-    """Parse sessions.json into the newest ``limit`` summaries."""
+def load_session_summaries(signature: FileSignature, *, user_id: str | None) -> SessionCatalog:
+    """Read one JSON snapshot off-thread; apply the display limit after search."""
     rows = json.loads(Path(signature[0]).read_text(encoding="utf-8"))
-    if not isinstance(rows, list):
-        return []
-    summaries: list[SessionSummary] = []
-    for row in rows:
-        if not isinstance(row, dict):
+    rows_by_id: dict[str, tuple[str, SessionSummary]] = {}
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict) or not _session_user_matches(row.get("user_id"), user_id):
+            continue
+        session_id = row.get("session_id")
+        if not isinstance(session_id, str) or not session_id.strip() or session_id in rows_by_id:
             continue
         metadata = row.get("metadata")
         tui = metadata.get("tui", {}) if isinstance(metadata, dict) else {}
         tui = tui if isinstance(tui, dict) else {}
-        session_id = str(row.get("session_id") or "")
-        summaries.append(SessionSummary(
-            short_id=session_id.split("-")[-1][:8],
-            label=str(tui.get("session_label") or ""),
-            turns=int(tui.get("turn_count") or 0),
-            updated_at=str(row.get("updated_at") or ""),
-        ))
-    summaries.sort(key=lambda item: item.updated_at, reverse=True)
-    return summaries[:limit]
+        label = str(tui.get("session_label") or "")
+        try:
+            turns = int(tui.get("turn_count") or 0)
+        except (TypeError, ValueError, OverflowError):
+            turns = 0
+        summary = SessionSummary(
+            session_id, label, max(0, turns),
+            f"{session_id} {label}".casefold(),
+        )
+        rows_by_id[session_id] = (str(row.get("updated_at") or ""), summary)
+    ordered = sorted(rows_by_id.values(), key=lambda item: item[0], reverse=True)
+    return SessionCatalog(summary for _, summary in ordered)

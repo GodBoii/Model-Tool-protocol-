@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from mtp import JsonSessionStore, SessionRecord
+from mtp.session_store import _session_user_matches
 
 from .session_lookup import AmbiguousSessionID, resolve_session_id
 from .tui_codex_backend import _extract_codex_tool_signal
@@ -39,7 +40,7 @@ def _parse_codex_json_events(stdout_text: str, active_model: str | None) -> tupl
     return final_text, tool_events, warnings, usage_lines
 
 
-def _list_saved_sessions(store: JsonSessionStore) -> list[SessionRecord]:
+def _list_saved_sessions(store: JsonSessionStore, *, user_id: str | None) -> list[SessionRecord]:
     sessions: list[SessionRecord] = []
     try:
         if not store.file_path.exists():
@@ -48,7 +49,7 @@ def _list_saved_sessions(store: JsonSessionStore) -> list[SessionRecord]:
         if not isinstance(rows, list):
             return sessions
         for row in rows:
-            if isinstance(row, dict):
+            if isinstance(row, dict) and _session_user_matches(row.get("user_id"), user_id):
                 sessions.append(SessionRecord.from_dict(row))
     except Exception:
         return []
@@ -61,19 +62,20 @@ def _find_session_by_partial_id(
 ) -> SessionRecord | None:
     records = {
         record.session_id: record
-        for record in _list_saved_sessions(store)
-        if record.user_id in (None, user_id)
+        for record in _list_saved_sessions(store, user_id=user_id)
     }
     session_id = resolve_session_id(records, partial_id)
     return records[session_id] if session_id is not None else None
 
 
-def _load_session_record(state: TUIState, session_id_input: str) -> SessionRecord | None:
-    needle = session_id_input.strip()
+def _load_session_record(
+    state: TUIState, session_id_input: str, *, exact_only: bool = False,
+) -> SessionRecord | None:
+    needle = session_id_input if exact_only else session_id_input.strip()
     if not needle:
         return None
     exact = state.session_store.get_session(session_id=needle, user_id=state.user_id)
-    if exact is not None:
+    if exact is not None or exact_only:
         return exact
     return _find_session_by_partial_id(state.session_store, needle, user_id=state.user_id)
 
@@ -110,7 +112,7 @@ def _load_session_hierarchical(state: TUIState, session_id_input: str) -> str:
     except AmbiguousSessionID as exc:
         return str(exc)
     if record is None:
-        sessions = _list_saved_sessions(state.session_store)
+        sessions = _list_saved_sessions(state.session_store, user_id=state.user_id)
         if not sessions:
             return f"No sessions found. Session database: {state.session_store.file_path}"
         suggestions = ", ".join(record.session_id.split("-")[-1][:8] for record in sessions[:5])

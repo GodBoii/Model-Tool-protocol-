@@ -156,6 +156,19 @@ Type `@` to search files and choose one with Enter or Tab. Clicking an attachmen
 | `/codebase memory` | Choose on, off, or show |
 | `/codebase status` | Local index state |
 
+**Find a saved chat.** Type `/load Release notes` to filter the picker by a
+name, including spaces, or by any part of its ID. Use `/open Release notes`
+to read a transcript without switching chats. Suggestions search the active
+session store, including older records, and show at most 30 matches, newest
+first. Each row shows the full ID. A complete, case-sensitive ID takes
+precedence over text matches. With several results, Enter or Tab from the
+composer focuses the list; choose the row with the arrow keys and Enter.
+If the selected record has disappeared, MTP does not open a different one.
+
+The list includes this user's sessions and legacy records with no user ID.
+It searches stored names and IDs, not message text. The picker reads its
+index in the background; choosing a result rechecks the saved record.
+
 Quoted `/cd` paths work. Invalid numeric arguments, sandbox names, and unclosed `/codex` quotes report errors without ending the app. Sessions persist in `--session-db`. Corrupt provider settings are backed up as `tui_provider_settings.json.corrupt-<timestamp>` before recovery, with a visible notice.
 
 ## Running replies

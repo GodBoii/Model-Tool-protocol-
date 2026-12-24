@@ -93,6 +93,6 @@ def test_session_summaries_are_sorted_newest_first(tmp_path: Path) -> None:
     ]), encoding="utf-8")
     signature = file_signature(path)
     assert signature is not None
-    summaries = load_session_summaries(signature)
-    assert [(s.short_id, s.label, s.turns) for s in summaries] == [("bbbb2222", "new", 3), ("aaaa1111", "old", 1)]
+    summaries = load_session_summaries(signature, user_id=None).matching("")
+    assert [(s.session_id, s.label, s.turns) for s in summaries] == [("chat-bbbb2222", "new", 3), ("chat-aaaa1111", "old", 1)]
     assert file_signature(tmp_path / "missing.json") is None

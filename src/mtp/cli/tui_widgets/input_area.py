@@ -69,9 +69,10 @@ class InputArea(TextArea):
 
     class Submitted(Message):
         """Emitted when the user presses Enter to submit."""
-        def __init__(self, value: str) -> None:
+        def __init__(self, value: str, *, selected_session_id: str | None = None) -> None:
             super().__init__()
             self.value = value
+            self.selected_session_id = selected_session_id
 
     class TabPressed(Message):
         """Emitted when the user presses Tab."""
@@ -119,7 +120,11 @@ class InputArea(TextArea):
                         elif event.key == "up":
                             option_list.action_cursor_up()
                         if event.key in {"enter", "tab"}:
-                            option_list.action_select()
+                            # Several saved sessions match. The first key focuses the
+                            # choices instead of implicitly loading the newest result.
+                            saved_choices = option_count > 1 and option_list.options[0].id is not None
+                            if not saved_choices:
+                                option_list.action_select()
                     event.prevent_default()
                     event.stop()
                     return
