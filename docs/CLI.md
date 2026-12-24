@@ -427,6 +427,40 @@ invalid container shapes are rejected rather than silently discarded. The JSON d
 in memory. `--json` prints counts and mode, not conversations or IDs. The TUI continues to use its
 original store; code can explicitly open the copy with `SQLiteSessionStore(db_path=...)`.
 
+### Export a closed SQLite session store to a **new** JSON snapshot
+
+```bash
+mtp sessions export-json --sqlite ./agent.sqlite3 --output ./backup/mtp_sessions.json
+mtp sessions export-json --sqlite ./agent.sqlite3 --output ./backup/mtp_sessions.json --apply
+```
+
+The first command validates every record and reports session, message and run
+counts without creating files. Only `--apply` writes the full native JSON snapshot
+to the explicitly named local file. It includes private transcripts, user IDs,
+metadata, serialized attachments and run data. Keep this file private. Console
+output, including `--json`, contains counts and mode only, never session contents.
+
+Stop all writers and use a closed MTPX SQLite database in the default rollback
+journal mode, just as for SQLite inspection. The export refuses WAL, journal
+sidecars, unsupported schemas and non-round-trippable records. Best-effort
+change checks are not a way to copy a live database. The source is never edited;
+the command does not load a model, decode attachments or recreate missing data.
+
+The destination directory must already exist. A complete JSON file is published
+from private staging without replacing any existing file or link; the source
+database and its sidecar paths cannot be destinations. On POSIX the new file
+uses mode 0600 (subject to a stricter umask); on Windows filesystem ACLs apply.
+Windows output names must be ordinary file names, not reserved devices, alternate
+streams or names with ambiguous leading/trailing spaces or trailing periods.
+An interrupted or failed export does not publish partial JSON. Each record is
+read and encoded separately, with session IDs retained for duplicate detection.
+
+This is the same record format consumed by `mtp sessions import-json` and
+`JsonSessionStore`. To use it as a JSON store, explicitly open its directory
+with `JsonSessionStore(db_path=...)` when named `mtp_sessions.json`; no existing
+store is switched or overwritten automatically. JSON whitespace and record order
+are not a byte-for-byte copy of the SQLite file.
+
 ## `mtp tui`
 
 Launch the interactive terminal UI:

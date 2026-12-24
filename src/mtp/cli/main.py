@@ -40,6 +40,12 @@ def _cmd_session_import(args: argparse.Namespace) -> int:
     return run_session_import(args)
 
 
+def _cmd_session_export(args: argparse.Namespace) -> int:
+    from .session_export import run_session_export
+
+    return run_session_export(args)
+
+
 def _cmd_new(args: argparse.Namespace) -> int:
     from .scaffold import scaffold_project
     base_dir = Path(args.dir)
@@ -432,7 +438,7 @@ def build_parser() -> argparse.ArgumentParser:
     new_cmd.add_argument("--force", action="store_true", help="Allow writing into an existing target directory.")
     new_cmd.set_defaults(handler=_cmd_new)
 
-    sessions_cmd = sub.add_parser("sessions", help="Inspect local sessions or explicitly import a JSON snapshot.")
+    sessions_cmd = sub.add_parser("sessions", help="Inspect local sessions or explicitly import/export a JSON snapshot.")
     sessions_sub = sessions_cmd.add_subparsers(dest="sessions_command", required=True)
     sessions_list = sessions_sub.add_parser("list", help="List saved sessions, newest update first.")
     sessions_show = sessions_sub.add_parser("show", help="Show counts and timestamps for one session.")
@@ -452,6 +458,13 @@ def build_parser() -> argparse.ArgumentParser:
     session_import.add_argument("--apply", action="store_true", help="Create the new SQLite database. Default: preview only.")
     session_import.add_argument("--json", action="store_true", help="Emit counts only, as JSON.")
     session_import.set_defaults(handler=_cmd_session_import)
+
+    session_export = sessions_sub.add_parser("export-json", help="Preview a private JSON export of a closed SQLite store.")
+    session_export.add_argument("--sqlite", metavar="FILE", required=True, type=Path, help="Existing closed, non-WAL MTPX database.")
+    session_export.add_argument("--output", metavar="NEW_JSON", required=True, type=Path, help="New private JSON file; never overwrites or prints transcripts.")
+    session_export.add_argument("--apply", action="store_true", help="Write full session records, including private data. Default: preview only.")
+    session_export.add_argument("--json", action="store_true", help="Emit counts only, as JSON.")
+    session_export.set_defaults(handler=_cmd_session_export)
 
     run_cmd = sub.add_parser("run", help="Run a scaffolded project entry script.")
     run_cmd.add_argument("path", nargs="?", default=argparse.SUPPRESS, help="Project directory.")

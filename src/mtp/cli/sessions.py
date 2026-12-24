@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import stat
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterator
 
 from ..session_store import JsonSessionStore, SQLiteSessionStore
 from .session_lookup import AmbiguousSessionID, resolve_session_id
@@ -72,56 +73,66 @@ def _read_snapshot(path: Path) -> list[_SessionSummary]:
     return summaries
 
 
+class _InvalidSQLiteSnapshot(ValueError):
+    """Safe diagnostics from opening or checking a closed session database."""
+
+
 def _sqlite_snapshot_stamp(path: Path) -> tuple[int, ...]:
     for suffix in ("-journal", "-wal", "-shm"):
-        if path.with_name(path.name + suffix).exists():
-            raise ValueError("SQLite inspection requires a closed database without journal sidecars.")
+        if os.path.lexists(path.with_name(path.name + suffix)):
+            raise _InvalidSQLiteSnapshot("SQLite inspection requires a closed database without journal sidecars.")
     status = path.stat()
     if not stat.S_ISREG(status.st_mode):
-        raise ValueError("SQLite inspection requires an ordinary database file.")
+        raise _InvalidSQLiteSnapshot("SQLite inspection requires an ordinary database file.")
     return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
 
 
-def _read_sqlite_snapshot(path: Path, *, query: str | None = None) -> list[_SessionSummary]:
+@contextmanager
+def _open_sqlite_snapshot(path: Path) -> Iterator[sqlite3.Connection]:
     try:
         import sqlite3
     except ImportError as exc:
-        raise ValueError("SQLite inspection requires Python's sqlite3 module.") from exc
+        raise _InvalidSQLiteSnapshot("SQLite inspection requires Python's sqlite3 module.") from exc
 
     before = _sqlite_snapshot_stamp(path)
     with path.open("rb") as source:
         header = source.read(20)
     if len(header) < 20 or header[:16] != b"SQLite format 3\0":
-        raise ValueError("The file is not a SQLite database.")
+        raise _InvalidSQLiteSnapshot("The file is not a SQLite database.")
     if header[18:20] != b"\x01\x01":
-        raise ValueError("SQLite inspection requires a closed, non-WAL database.")
+        raise _InvalidSQLiteSnapshot("SQLite inspection requires a closed, non-WAL database.")
 
     # A plain read-only SQLite open can create WAL sidecars. Immutable mode
     # prohibits them, but callers must supply a quiescent file. The stamp
     # checks detect ordinary races without claiming to make live reads safe.
-    ambiguity = None
     try:
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
             if conn.execute("PRAGMA application_id").fetchone()[0] != SQLiteSessionStore._APPLICATION_ID:
-                raise ValueError("Existing database is not an MTPX SQLite session store.")
+                raise _InvalidSQLiteSnapshot("Existing database is not an MTPX SQLite session store.")
             if conn.execute("PRAGMA user_version").fetchone()[0] != SQLiteSessionStore._SCHEMA_VERSION:
-                raise ValueError("Unsupported MTPX SQLite session schema version.")
-            if query is None:
-                rows = _sqlite_counts(conn)
-            else:
-                try:
-                    selected = _sqlite_session_id(conn, query)
-                except AmbiguousSessionID as exc:
-                    ambiguity = exc
-                    selected = None
-                rows = [] if selected is None else _sqlite_counts(conn, session_id=selected)
+                raise _InvalidSQLiteSnapshot("Unsupported MTPX SQLite session schema version.")
+            yield conn
     except sqlite3.Error as exc:
         # SQLite error details can contain file or schema text. Avoid echoing
         # them in the inspection command, including on malformed databases.
-        raise ValueError("SQLite session database is unreadable or has invalid session data.") from exc
+        raise _InvalidSQLiteSnapshot("SQLite session database is unreadable or has invalid session data.") from exc
 
     if _sqlite_snapshot_stamp(path) != before:
-        raise ValueError("Database changed during inspection; stop writers and retry.")
+        raise _InvalidSQLiteSnapshot("Database changed during inspection; stop writers and retry.")
+
+
+def _read_sqlite_snapshot(path: Path, *, query: str | None = None) -> list[_SessionSummary]:
+    ambiguity = None
+    with _open_sqlite_snapshot(path) as conn:
+        if query is None:
+            rows = _sqlite_counts(conn)
+        else:
+            try:
+                selected = _sqlite_session_id(conn, query)
+            except AmbiguousSessionID as exc:
+                ambiguity = exc
+                selected = None
+            rows = [] if selected is None else _sqlite_counts(conn, session_id=selected)
     if ambiguity is not None:
         raise ambiguity
     summaries = []
