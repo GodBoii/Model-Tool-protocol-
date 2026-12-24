@@ -348,6 +348,7 @@ def completed_response():
     "event",
     [
         {"type": "response.completed", "response": completed_response()},
+        {"type": "response.refusal.delta", "delta": "late"},
         {"type": "response.output_text.delta", "delta": "late"},
         {"type": "response.function_call_arguments.delta", "delta": "late"},
     ],

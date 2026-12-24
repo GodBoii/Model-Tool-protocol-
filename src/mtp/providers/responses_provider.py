@@ -64,13 +64,14 @@ class ResponseStreamAccumulator:
         if self.completed is not None and kind in {
             "response.completed",
             "response.output_text.delta",
+            "response.refusal.delta",
             "response.reasoning_summary_text.delta",
             "response.function_call_arguments.delta",
             "response.output_item.added",
             "response.output_item.done",
         }:
             raise ValueError("Responses stream returned output after completion.")
-        if kind == "response.output_text.delta":
+        if kind in {"response.output_text.delta", "response.refusal.delta"}:
             yield {
                 "type": "text_chunk",
                 "chunk": read_value(event, "delta", ""),

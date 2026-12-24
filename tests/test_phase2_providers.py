@@ -354,6 +354,24 @@ def test_responses_stream_waits_for_completed_items_then_executes():
     assert stream.closed
 
 
+def test_responses_streamed_finalization_emits_refusal_once():
+    refusal = "Cannot answer."
+    body = responses_body(call=False)
+    body["output"][-1]["content"] = [{"type": "refusal", "refusal": refusal}]
+    stream = Stream(
+        [
+            {"type": "response.refusal.delta", "delta": "Cannot "},
+            {"type": "response.refusal.delta", "delta": "answer."},
+            {"type": "response.refusal.done", "refusal": refusal},
+            {"type": "response.completed", "response": body},
+        ]
+    )
+    provider = OpenAIResponses(client=NS(responses=NS(create=lambda **kwargs: stream)))
+
+    assert list(provider.finalize_stream([], [])) == ["Cannot ", "answer."]
+    assert stream.closed
+
+
 @pytest.mark.parametrize("kind", ["response.failed", "response.incomplete", "error"])
 def test_responses_failure_is_not_reported_as_success(kind):
     stream = Stream([{"type": kind}])
