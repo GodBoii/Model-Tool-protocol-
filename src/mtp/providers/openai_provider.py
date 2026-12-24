@@ -12,6 +12,7 @@ from .common import (
     ProviderCapabilities,
     USAGE_METRICS_RICH,
     STRUCTURED_OUTPUT_CLIENT_VALIDATED,
+    chat_refusal,
     extract_usage_metrics,
     format_openai_like_message,
     openai_like_tool_call_plan_payload,
@@ -141,6 +142,11 @@ class OpenAIToolCallingProvider(ProviderAdapter):
         if rate_limits:
             action_meta["rate_limits"] = rate_limits
 
+        refusal = chat_refusal(message)
+        if refusal is not None:
+            action_meta["refusal"] = refusal
+            return AgentAction(response_text=refusal, metadata=action_meta)
+
         if tool_calls:
             payload = openai_like_tool_call_plan_payload(
                 provider="openai",
@@ -173,6 +179,9 @@ class OpenAIToolCallingProvider(ProviderAdapter):
         self._last_finalize_usage = extract_usage_metrics(response) or None
         self._last_finalize_rate_limits = rate_limits
         message = response.choices[0].message
+        refusal = chat_refusal(message)
+        if refusal is not None:
+            return refusal
         if getattr(message, "tool_calls", None):
             return "Model requested an additional tool round; rerun with a larger max_rounds."
         return message.content or "Done."

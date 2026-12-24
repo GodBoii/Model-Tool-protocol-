@@ -270,6 +270,55 @@ def test_invalid_native_streams_close_without_yielding_an_executable_action(chun
     assert stream.closed
 
 
+def test_refusal_matching_output_schema_is_still_a_refusal():
+    pytest.importorskip("jsonschema")
+    refusal = {"refusal": '{"answer": 7}'}
+    stream = ClosingStream([{"choices": [{"delta": refusal, "finish_reason": "stop"}]}])
+    provider = HuggingFace(
+        client=NS(chat=NS(completions=NS(create=lambda **_: stream))),
+        output_schema={"type": "object"},
+    )
+    with pytest.raises(ValueError, match="refused"):
+        provider._chat_response_action(
+            {"choices": [{"message": refusal, "finish_reason": "stop"}]}
+        )
+    with pytest.raises(ValueError, match="refused"):
+        next(provider.stream_next_action([], []))
+    assert stream.closed
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ({"delta": {}, "finish_reason": "stop"}, {"delta": {"refusal": "late"}}),
+        (
+            {"delta": {"content": "partial"}},
+            {"delta": {"refusal": "No."}, "finish_reason": "stop"},
+        ),
+        (
+            {"delta": {"refusal": "No."}},
+            {"delta": {"content": "partial"}, "finish_reason": "stop"},
+        ),
+        ({"delta": {"refusal": "No."}}, tool_chunk()["choices"][0]),
+        (
+            tool_chunk(finish=None)["choices"][0],
+            {"delta": {"refusal": "No."}, "finish_reason": "stop"},
+        ),
+    ],
+)
+def test_late_or_mixed_refusal_never_yields_a_tool_plan(first, second):
+    stream = ClosingStream([{"choices": [first]}, {"choices": [second]}])
+    provider = HuggingFace(
+        client=NS(chat=NS(completions=NS(create=lambda **_: stream)))
+    )
+    seen = []
+    with pytest.raises(ValueError, match="refusal|finish marker"):
+        for item in provider.stream_next_action([], []):
+            seen.append(item)
+    assert all(not isinstance(item, AgentAction) for item in seen)
+    assert stream.closed
+
+
 def test_stream_consumer_cancellation_closes_client_stream():
     stream = ClosingStream(
         [

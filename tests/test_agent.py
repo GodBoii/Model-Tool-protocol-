@@ -5,7 +5,7 @@ import pytest
 from typing import Any
 from collections.abc import Iterator
 
-from mtp.agent import Agent, AgentAction, RunOutput
+from mtp.agent import Agent, AgentAction, ProviderAdapter, RunOutput
 from mtp.protocol import ExecutionPlan, ToolBatch, ToolCall, ToolResult, ToolSpec
 from mtp.runtime import ToolRegistry, RegisteredTool, ToolRetryError, ToolStopError
 from mtp.exceptions import RetryAgentRun, StopAgentRun
@@ -207,6 +207,50 @@ class TestAgentRunLoopEvents:
 
         assert len(chunks) == 1
         assert "Input does not match schema" in chunks[0]
+
+
+@pytest.mark.parametrize("entrypoint", ["text", "events", "async_events"])
+@pytest.mark.parametrize(
+    "declared", [True, False], ids=["declared-buffered", "protocol-default"]
+)
+def test_buffered_finalizer_is_used_after_tool_round(
+    registry_with_echo, entrypoint, declared
+):
+    class Buffered(_ConstantActionProvider):
+        def capabilities(self):
+            return ProviderCapabilities(
+                provider="buffered", supports_finalize_streaming=False
+            )
+
+        @property
+        def finalize_stream(self):
+            pytest.fail(
+                "A provider without native finalization must use the buffered fallback."
+            )
+
+    class Minimal(_ConstantActionProvider):
+        capabilities = None
+        finalize_stream = ProviderAdapter.finalize_stream
+
+    provider_cls = Buffered if declared else Minimal
+    provider = provider_cls(AgentAction(plan=make_plan(make_call())))
+    agent = Agent(provider=provider, tools=registry_with_echo)
+    if entrypoint == "text":
+        assert "".join(agent.run_loop_stream("echo", max_rounds=1)) == "test.echo=hi"
+    else:
+        if entrypoint == "events":
+            events = list(agent.run_loop_events("echo", max_rounds=1))
+        else:
+
+            async def collect():
+                return [e async for e in agent.arun_loop_events("echo", max_rounds=1)]
+
+            events = asyncio.run(collect())
+        assert events[-1]["final_text"] == "test.echo=hi"
+        assert [
+            (e["source"], e["chunk"]) for e in events if e["type"] == "text_chunk"
+        ] == [("finalize_fallback", "test.echo=hi")]
+    assert len(provider._calls) == 1
 
 
 class TestAgentRunOutput:

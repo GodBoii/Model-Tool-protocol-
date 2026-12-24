@@ -20,6 +20,7 @@ from mtp.providers import (
     HuggingFace,
     NvidiaNim,
     OpenAICompatible,
+    OpenAIToolCallingProvider,
     OpenAIResponses,
 )
 from mtp.runtime import ToolRegistry
@@ -83,6 +84,34 @@ class Stream:
 
     def close(self):
         self.closed = True
+
+
+@pytest.mark.parametrize("cls", [OpenAIToolCallingProvider, HuggingFace])
+def test_chat_refusal_is_the_assistant_reply_not_an_empty_success(cls):
+    message = NS(content=None, refusal="Cannot answer.")
+    response = NS(choices=[NS(message=message, finish_reason="stop")])
+    provider = cls(client=NS(chat=NS(completions=NS(create=lambda **_: response))))
+
+    action = provider.next_action([], [])
+    assert action.plan is None
+    assert action.response_text == action.metadata["refusal"] == message.refusal
+    assert provider.finalize([], []) == message.refusal
+
+
+def test_compatible_stream_collects_refusal_deltas_once():
+    chunks = [
+        {"choices": [{"delta": {"refusal": part}, "finish_reason": None}]}
+        for part in ("Cannot ", "answer.")
+    ] + [{"choices": [{"delta": {}, "finish_reason": "stop"}]}]
+    provider = HuggingFace(
+        client=NS(chat=NS(completions=NS(create=lambda **_: Stream(chunks))))
+    )
+    *events, action = provider.stream_next_action([], [])
+    assert events == [
+        {"type": "text_chunk", "chunk": s} for s in ("Cannot ", "answer.")
+    ]
+    assert action.response_text == action.metadata["refusal"] == "Cannot answer."
+    assert list(provider.finalize_stream([], [])) == ["Cannot ", "answer."]
 
 
 @pytest.mark.parametrize("cls", HOSTED)

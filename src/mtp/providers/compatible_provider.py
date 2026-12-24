@@ -15,6 +15,7 @@ from ..async_stream import async_from_sync
 from ..protocol import ToolResult, ToolSpec
 from .common import (
     ProviderCapabilities,
+    chat_refusal,
     extract_usage_metrics,
     openai_like_tool_call_plan_payload,
 )
@@ -33,7 +34,9 @@ def read_value(value: Any, name: str, default: Any = None) -> Any:
 class ChatStreamAccumulator:
     """Identical protocol validation for synchronous and asynchronous streams."""
 
-    def __init__(self):
+    def __init__(self, *, structured=False):
+        self.structured = structured
+        self.refused = False
         self.calls = {}
         self.text = ""
         self.reasoning = ""
@@ -55,11 +58,20 @@ class ChatStreamAccumulator:
         delta = read_value(choices[0], "delta")
         if self.finished and any(
             read_value(delta, key)
-            for key in ("content", "reasoning_content", "tool_calls")
+            for key in ("content", "refusal", "reasoning_content", "tool_calls")
         ):
             raise ValueError("Provider stream returned output after its finish marker.")
         self.finished = self.finished or finish is not None
         part = read_value(delta, "content")
+        calls = read_value(delta, "tool_calls") or []
+        refusal = chat_refusal(delta, structured=self.structured)
+        if refusal is not None:
+            if self.calls or (self.text and not self.refused):
+                raise ValueError("Provider mixed a refusal with content or tool calls.")
+            self.refused = True
+            part = refusal
+        elif self.refused and (part or calls):
+            raise ValueError("Provider mixed a refusal with content or tool calls.")
         if part:
             self.text += part
             yield {"type": "text_chunk", "chunk": part}
@@ -67,7 +79,7 @@ class ChatStreamAccumulator:
         if thought:
             self.reasoning += thought
             yield {"type": "reasoning_chunk", "chunk": thought}
-        for call in read_value(delta, "tool_calls") or []:
+        for call in calls:
             if read_value(call, "type") not in {None, "function"}:
                 raise ValueError("Provider returned an unsupported tool call type.")
             index = read_value(call, "index")
@@ -96,12 +108,15 @@ class ChatStreamAccumulator:
     def action(self, provider):
         if not self.finished:
             raise ValueError("Provider stream ended without a finish marker.")
-        return provider._action(
+        action = provider._action(
             self.text,
             [self.calls[i] for i in sorted(self.calls)],
             self.reasoning or None,
             self.usage,
         )
+        if self.refused:
+            action.metadata["refusal"] = self.text
+        return action
 
 
 class _AsyncOnlyClient:
@@ -431,12 +446,15 @@ class OpenAICompatibleToolCallingProvider(OpenAIToolCallingProvider):
         if finish is not None and finish not in {"stop", "tool_calls"}:
             raise ValueError("Provider response returned an unsupported finish marker.")
         message = read_value(choices[0], "message")
+        refusal = chat_refusal(message, structured=self.output_schema is not None)
         action = self._action(
-            read_value(message, "content") or "",
+            refusal or read_value(message, "content") or "",
             read_value(message, "tool_calls") or [],
             read_value(message, "reasoning_content"),
             extract_usage_metrics(response),
         )
+        if refusal is not None:
+            action.metadata["refusal"] = refusal
         return action
 
     def stream_next_action(
@@ -445,7 +463,7 @@ class OpenAICompatibleToolCallingProvider(OpenAIToolCallingProvider):
         stream = self._client.chat.completions.create(
             **self._request(messages, tools, stream=True)
         )
-        state = ChatStreamAccumulator()
+        state = ChatStreamAccumulator(structured=self.output_schema is not None)
         try:
             for chunk in stream:
                 yield from state.feed(chunk)
@@ -474,7 +492,7 @@ class OpenAICompatibleToolCallingProvider(OpenAIToolCallingProvider):
         stream = await self._async_client.chat.completions.create(
             **self._request(messages, tools, stream=True)
         )
-        state = ChatStreamAccumulator()
+        state = ChatStreamAccumulator(structured=self.output_schema is not None)
         try:
             async for chunk in stream:
                 for item in state.feed(chunk):

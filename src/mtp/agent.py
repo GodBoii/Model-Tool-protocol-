@@ -201,21 +201,30 @@ class Agent:
             f"Supported modalities: {caps.input_modalities}."
         )
 
-    def _enforce_streaming_request(self, *, stream_requested: bool) -> None:
+    def _use_native_final_stream(self, *, stream_requested: bool) -> bool:
         if not stream_requested:
-            return
+            return False
         caps = self._get_provider_capabilities()
         if caps is None or caps.supports_finalize_streaming:
-            return
+            return True
         if self.allow_stream_fallback and caps.allow_finalize_stream_fallback:
             self._debug(
                 f"provider '{caps.provider}' has no native finalize_stream; using finalize fallback streaming."
             )
-            return
+            return False
         raise ValueError(
             f"Provider '{caps.provider}' does not support native finalize streaming. "
             "Enable `allow_stream_fallback=True` to degrade safely."
         )
+
+    def _get_sync_final_stream(self, enabled: bool) -> Callable[..., Iterator[str]] | None:
+        if not enabled:
+            return None
+        method = getattr(self.provider, "finalize_stream", None)
+        # Protocol subclasses can inherit the placeholder instead of implementing a stream.
+        if not callable(method) or getattr(method, "__func__", None) is ProviderAdapter.finalize_stream:
+            return None
+        return method
 
     def _validate_mode(self, mode: str) -> str:
         normalized = mode.strip().lower()
@@ -1881,7 +1890,7 @@ class Agent:
             videos=videos,
             files=files,
         )
-        self._enforce_streaming_request(stream_requested=True)
+        native_final_stream = self._use_native_final_stream(stream_requested=True)
         normalized_input = self._normalize_input(user_input)
         input_validation_error = self._validate_input_schema(normalized_input, input_schema)
         serialized_input = self._serialize_input_for_message(normalized_input)
@@ -1916,15 +1925,15 @@ class Agent:
                     yield chunk
                 return
 
-            self._debug("calling provider.finalize_stream")
-            finalize_stream = getattr(self.provider, "finalize_stream", None)
-            if not callable(finalize_stream):
+            finalize_stream = self._get_sync_final_stream(native_final_stream)
+            if finalize_stream is None:
                 final_text = self.provider.finalize(self.messages, last_results)
                 self._append_message(self._finalize_assistant_message(final_text))
                 self._debug(f"final response generated text={self._short(final_text)}")
                 yield final_text
                 return
 
+            self._debug("calling provider.finalize_stream")
             chunks: list[str] = []
             for chunk in finalize_stream(self.messages, last_results):
                 if self._is_cancelled(resolved_run_id):
@@ -1969,7 +1978,7 @@ class Agent:
             videos=videos,
             files=files,
         )
-        self._enforce_streaming_request(stream_requested=stream_final)
+        native_final_stream = self._use_native_final_stream(stream_requested=stream_final)
         if session_id:
             self._load_session_history(session_id=session_id, user_id=user_id)
         normalized_input = self._normalize_input(user_input)
@@ -2243,8 +2252,8 @@ class Agent:
 
                 self._append_tool_messages_and_media(last_results)
 
-            finalize_stream = getattr(self.provider, "finalize_stream", None)
-            if stream_final and callable(finalize_stream):
+            finalize_stream = self._get_sync_final_stream(native_final_stream)
+            if finalize_stream is not None:
                 chunks: list[str] = []
                 finalize_started = perf_counter()
                 for chunk in finalize_stream(self.messages, last_results):
@@ -2327,7 +2336,7 @@ class Agent:
             videos=videos,
             files=files,
         )
-        self._enforce_streaming_request(stream_requested=stream_final)
+        native_final_stream = self._use_native_final_stream(stream_requested=stream_final)
         if session_id:
             self._load_session_history(session_id=session_id, user_id=user_id)
         normalized_input = self._normalize_input(user_input)
@@ -2605,9 +2614,10 @@ class Agent:
 
                 self._append_tool_messages_and_media(last_results)
 
-            finalize_stream = getattr(self.provider, "finalize_stream", None)
-            async_finalize_stream = getattr(self.provider, "afinalize_stream", None)
-            if stream_final and (callable(async_finalize_stream) or callable(finalize_stream)):
+            finalize_stream = self._get_sync_final_stream(native_final_stream)
+            async_finalize_stream = getattr(self.provider, "afinalize_stream", None) if native_final_stream else None
+            use_stream = callable(async_finalize_stream) or finalize_stream is not None
+            if use_stream:
                 chunks: list[str] = []
                 finalize_started = perf_counter()
                 final_stream = (
@@ -2636,7 +2646,7 @@ class Agent:
                 if stream_final:
                     for chunk in self._chunk_text(final_text):
                         yield events.emit("text_chunk", chunk=chunk, source="finalize_fallback")
-            if stream_final and (callable(async_finalize_stream) or callable(finalize_stream)):
+            if use_stream:
                 finalize_duration = perf_counter() - finalize_started
 
             finalize_usage = getattr(self.provider, "_last_stream_usage", None)

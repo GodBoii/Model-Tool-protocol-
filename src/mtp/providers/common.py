@@ -88,6 +88,20 @@ def _read_value(obj: Any, key: str) -> Any:
     return getattr(obj, key, None)
 
 
+def chat_refusal(message: Any, *, structured: bool = False) -> str | None:
+    """A Chat Completions refusal is a separate reply, not content or a tool call."""
+    refusal = _read_value(message, "refusal")
+    if refusal is None or refusal == "":
+        return None
+    if not isinstance(refusal, str):
+        raise ValueError("Provider returned a non-text refusal.")
+    if _read_value(message, "content") or _read_value(message, "tool_calls"):
+        raise ValueError("Provider mixed a refusal with content or tool calls.")
+    if structured:
+        raise ValueError("Provider refused the requested structured output.")
+    return refusal
+
+
 def _coerce_int(value: Any) -> int | None:
     if value is None:
         return None
