@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import nullcontext
 import json
 from math import isfinite
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, BinaryIO
 
 from ..schema import CURRENT_MTP_VERSION, MessageEnvelope
 
@@ -93,21 +94,40 @@ def _parse_envelope(raw: bytes) -> MessageEnvelope:
     return MessageEnvelope.from_dict(data)
 
 
-def validate_input(path: str) -> int:
-    try:
-        if path == "-":
-            raw = sys.stdin.buffer.read(_MAX_BYTES + 1)
-        else:
-            with Path(path).open("rb") as source:
-                raw = source.read(_MAX_BYTES + 1)
-    except (OSError, ValueError):
-        print("Could not read stdin." if path == "-" else "Could not read the envelope file.", file=sys.stderr)
-        return 2
+def _validate_lines(source: BinaryIO) -> int:
+    count = 0
+    # Reserve space for CRLF. Never read the rest of an oversized frame.
+    for number, line in enumerate(iter(lambda: source.readline(_MAX_BYTES + 2), b""), 1):
+        if line.endswith(b"\n"):
+            line = line[:-2] if line.endswith(b"\r\n") else line[:-1]
+        try:
+            if len(line) > _MAX_BYTES:
+                raise _InvalidEnvelope("Input exceeds the 1 MiB limit.")
+            if not line.strip(b" \t\r"):
+                continue
+            _parse_envelope(line)
+        except _InvalidEnvelope as exc:
+            raise _InvalidEnvelope(f"Input line {number}: {exc}") from None
+        count += 1
+    if not count:
+        raise _InvalidEnvelope("The input contains no envelopes.")
+    return count
 
+
+def validate_input(path: str, *, jsonl: bool = False) -> int:
     try:
-        envelope = _parse_envelope(raw)
+        with (nullcontext(sys.stdin.buffer) if path == "-" else Path(path).open("rb")) as source:
+            if jsonl:
+                count = _validate_lines(source)
+                summary = f"Valid MTP envelopes: {count} ({CURRENT_MTP_VERSION})."
+            else:
+                envelope = _parse_envelope(source.read(_MAX_BYTES + 1))
+                summary = f"Valid MTP envelope ({envelope.mtp_version})."
     except _InvalidEnvelope as exc:
         print(f"Invalid MTP envelope: {exc}", file=sys.stderr)
         return 1
-    print(f"Valid MTP envelope ({envelope.mtp_version}).")
+    except (OSError, ValueError):
+        print("Could not read stdin." if path == "-" else "Could not read the envelope file.", file=sys.stderr)
+        return 2
+    print(summary)
     return 0

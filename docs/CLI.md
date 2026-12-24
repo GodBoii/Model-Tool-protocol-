@@ -86,6 +86,19 @@ or URLs, and does not print submitted values. It exits with 0 for a valid
 envelope, 1 for invalid content, and 2 for unreadable input or incorrect
 command usage. Diagnostics go to stderr.
 
+To check a captured [native stdio stream](TRANSPORT.md#stdio-transport), use
+`mtp validate --jsonl capture.jsonl` or pipe the frames to
+`mtp validate --jsonl -`. The command validates one envelope per line and
+prints the count only after reaching EOF. At the first invalid envelope it
+exits with status 1 and reports the physical input line on stderr, with
+no success output. An empty capture fails.
+
+The same size and nesting limits apply **per record**, not to the entire
+capture. LF and CRLF terminators do not count toward the size limit; the last
+record does not need a trailing newline. Empty lines and lines containing only
+spaces, tabs or carriage returns are skipped within that limit. Input must be
+MTP envelopes, not Codex, Claude Code, OpenCode or MTP local-chat event logs.
+
 ## `mtp doctor`
 
 Environment validation tool.

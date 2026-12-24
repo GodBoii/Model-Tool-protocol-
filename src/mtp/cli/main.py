@@ -124,7 +124,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 def _cmd_validate(args: argparse.Namespace) -> int:
     from .validate import validate_input
-    return validate_input(args.file)
+    return validate_input(args.file, jsonl=args.jsonl)
 
 
 def _cmd_providers_list(_args: argparse.Namespace) -> int:
@@ -457,8 +457,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_cmd.set_defaults(handler=_cmd_run)
 
-    validate_cmd = sub.add_parser("validate", help="Validate one MTP JSON envelope offline.")
+    validate_cmd = sub.add_parser("validate", help="Validate native MTP envelopes offline.")
     validate_cmd.add_argument("file", nargs="?", default="-", help="UTF-8 JSON file, or '-' for stdin (default).")
+    validate_cmd.add_argument("--jsonl", action="store_true", help="Check one native MTP envelope per line.")
     validate_cmd.set_defaults(handler=_cmd_validate)
 
     doctor_cmd = sub.add_parser("doctor", help="Validate environment and provider setup.")

@@ -26,6 +26,9 @@ Helpers:
 - reads one JSON envelope per stdin line
 - writes one JSON envelope per stdout line
 
+Check a saved frame capture offline with [`mtp validate --jsonl capture.jsonl`](CLI.md#mtp-validate).
+The validator does not call the handler.
+
 ```python
 from mtp.schema import MessageEnvelope
 from mtp.transport import run_stdio_transport
