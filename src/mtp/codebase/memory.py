@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -81,6 +83,10 @@ class ConversationSummary:
     title: str
     summary: str
     created_at: str
+
+
+class CodebaseSnapshotError(ValueError):
+    """The requested workspace has no usable, enabled index snapshot."""
 
 
 class CodebaseMemory:
@@ -301,31 +307,38 @@ class CodebaseMemory:
             return []
         if not self.db_path.exists():
             return []
-        q_terms = _tokens(query)
-        q_vec = _embed(query)
-        hits: list[SearchHit] = []
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             self._ensure_schema(conn)
-            rows = conn.execute(
-                "select path, start_line, end_line, kind, text, vector_json from chunks"
-            ).fetchall()
-        for path, start, end, kind, text, vector_json in rows:
-            score, reasons = _score_hit(query, q_terms, q_vec, path, text, vector_json)
-            if score <= 0:
-                continue
-            hits.append(
-                SearchHit(
-                    file=str(path),
-                    score=round(score, 3),
-                    start_line=int(start),
-                    end_line=int(end),
-                    kind=str(kind),
-                    match=reasons,
-                    snippet=_snippet(text, q_terms),
+            return _search_chunks(conn, query, limit)
+
+    def search_snapshot(self, query: str, *, limit: int = 20) -> list[SearchHit]:
+        """Query the enabled, already-scanned index without modifying its data."""
+        query = query.strip()
+        if not query:
+            return []
+        if not self.db_path.is_file():
+            raise CodebaseSnapshotError("No codebase index. Run 'mtp codebase memory --on' first.")
+        with closing(sqlite3.connect(self.db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+            # Keep metadata and chunk reads on one committed SQLite snapshot.
+            # In WAL mode SQLite may still manage journal/shared-memory sidecars.
+            conn.execute("pragma trusted_schema = off")
+            conn.execute("begin")
+            # Virtual tables also have type='table' but no b-tree root page.
+            tables = {
+                row[0] for row in conn.execute(
+                    "select name from sqlite_master where type = 'table' and rootpage > 0 "
+                    "and name in ('metadata', 'chunks')"
                 )
-            )
-        hits.sort(key=lambda hit: (-hit.score, hit.file, hit.start_line))
-        return hits[: max(1, int(limit))]
+            }
+            if tables != {"metadata", "chunks"}:
+                raise CodebaseSnapshotError("Invalid codebase index schema.")
+            if self._get_meta(conn, "schema_version") != str(self.schema_version):
+                raise CodebaseSnapshotError("Unsupported codebase index schema.")
+            if self._get_meta(conn, "enabled") != "1":
+                raise CodebaseSnapshotError("Codebase memory is off. Enable it before searching.")
+            if not self._get_meta(conn, "last_scan_at"):
+                raise CodebaseSnapshotError("Codebase index has not been scanned. Run 'mtp codebase memory --on' first.")
+            return _search_chunks(conn, query, limit)
 
     def record_conversation_summary(
         self,
@@ -576,6 +589,45 @@ def _extract_python_symbols(path: str, text: str) -> list[tuple[int, int, str, s
     return chunks
 
 
+def _search_chunks(conn: sqlite3.Connection, query: str, limit: int) -> list[SearchHit]:
+    q_terms = _tokens(query)
+    q_vec = _embed(query)
+
+    def candidates() -> Iterator[tuple[float, str, int, int, str, list[str], str]]:
+        for path, start, end, kind, text, vector_json in conn.execute(
+            "select path, start_line, end_line, kind, text, vector_json from chunks"
+        ):
+            score, reasons = _score_hit(query, q_terms, q_vec, path, text, vector_json)
+            if score <= 0:
+                continue
+            yield round(score, 3), str(path), int(start), int(end), str(kind), reasons, text
+
+    # nsmallest keeps only the requested number of rows, preserving scan order
+    # for equal keys just as the old stable sort did. Build snippets only for
+    # returned hits; the previous implementation retained all text and vectors.
+    best = heapq.nsmallest(max(1, int(limit)), candidates(), key=lambda row: (-row[0], row[1], row[2]))
+    return [
+        SearchHit(file, score, start, end, kind, reasons, _snippet(text, q_terms))
+        for score, file, start, end, kind, reasons, text in best
+    ]
+
+
+def _fuzzy_match(term: str, text: str) -> bool:
+    # An escaped literal term separated by .*? matches exactly when its
+    # characters occur in order on the same LF-delimited line. Avoid regex
+    # backtracking on long lines and repeated characters.
+    for line in text.split("\n"):
+        offset = 0
+        for char in term:
+            position = line.find(char, offset)
+            if position == -1:
+                break
+            offset = position + 1
+        else:
+            return True
+    return False
+
+
 def _score_hit(
     query: str,
     q_terms: list[str],
@@ -605,7 +657,7 @@ def _score_hit(
             score += 3
             term_hits += 1
             reasons.append(f"text:{term}")
-        elif len(term) >= 4 and re.search(".*?".join(re.escape(ch) for ch in term), text_l):
+        elif len(term) >= 4 and _fuzzy_match(term, text_l):
             score += 0.8
             reasons.append(f"fuzzy:{term}")
     if term_hits >= 2:

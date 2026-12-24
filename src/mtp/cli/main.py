@@ -370,6 +370,12 @@ def _cmd_codebase_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_codebase_search(args: argparse.Namespace) -> int:
+    from .codebase_search import run_codebase_search
+
+    return run_codebase_search(args)
+
+
 def _cmd_local_chat(args: argparse.Namespace) -> int:
     from .local_chat import run_local_chat
 
@@ -571,6 +577,13 @@ def build_parser() -> argparse.ArgumentParser:
     codebase_status = codebase_sub.add_parser("status", help="Show codebase memory status.")
     codebase_status.add_argument("--path", default=None, help="Project root. Defaults to detected root.")
     codebase_status.set_defaults(handler=_cmd_codebase_status)
+
+    codebase_search = codebase_sub.add_parser("search", help="Search an enabled, saved codebase index without rescanning.")
+    codebase_search.add_argument("query", help="Search text (up to 512 characters).")
+    codebase_search.add_argument("--path", default=None, help="Project root. Defaults to detected root.")
+    codebase_search.add_argument("--limit", type=int, default=20, metavar="N", help="Return 1 to 100 hits (default: 20).")
+    codebase_search.add_argument("--json", action="store_true", help="Emit search hits as JSON.")
+    codebase_search.set_defaults(handler=_cmd_codebase_search)
 
     return parser
 

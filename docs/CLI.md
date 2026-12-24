@@ -335,6 +335,33 @@ When memory is on, TUI harness tools such as `project.inspect`, `fs.search`,
 `fs.grep`, and `codebase.search` use the stored index and refresh changed files
 before retrieval.
 
+### Search an existing index from scripts
+
+```bash
+mtp codebase search "retry policy"
+mtp codebase search "cache key" --path ./my_project --limit 5 --json
+```
+
+This command searches the selected project's **enabled, saved** SQLite codebase
+index. It returns ranked file paths, line ranges, scores, match reasons (JSON)
+and short indexed snippets. Search uses the same lexical, fuzzy and hashed-vector
+matching as the existing codebase tools; scores are relevance weights, not
+confidence percentages. No model, API credentials or TUI are needed.
+
+Search does not scan or open the indexed source files, start tools, contact
+providers, change settings or read conversation summaries. It queries a committed
+SQLite snapshot in read-only mode; SQLite may still manage WAL/shared-memory
+sidecars. Results can be stale after files change or are deleted. To explicitly
+refresh the index, run `mtp codebase memory --on --path ./my_project` first.
+There is no implicit refresh.
+
+Query text must contain 1 to 512 characters after trimming, and `--limit`
+accepts 1–100 hits (default 20). A missing, disabled, unscanned or unreadable
+index exits with status 1; invalid arguments exit with status 2. No matches
+is a successful search (`[]` with `--json`). Text output escapes terminal
+controls; JSON output is an array of search hits. Indexed snippets may contain
+project data, so review results before including them in external logs.
+
 ## Inspect local sessions
 
 ```bash
