@@ -187,4 +187,13 @@ Partial output from stopped or failed replies is saved with its status. Tool eve
 
 For `--session-id` and `/open`, a full saved session ID takes priority over an abbreviation. If a short ID matches multiple sessions, MTP displays the matching IDs instead of choosing a chat. Retry with the full ID.
 
+A TUI session ID must be unique and accessible to the current user. Startup
+refuses to overwrite a record owned by a different user, or a duplicate ID
+in the JSON store. Malformed non-object records also prevent a safe update.
+Legacy records with no owner remain ownerless when edited.
+TUI saves merge its metadata into the record and leave SDK messages, runs
+and unrelated metadata untouched. An unchanged resume does not rewrite the
+JSON file or reset its modification time. If the session changed between
+startup lookup and saving, retry opening it. IDs are not authentication credentials.
+
 The [audit and follow-up](TUI_UX_AUDIT.md) describe testing and its limits. Live inference and real account access require separate verification with working credentials.

@@ -204,7 +204,7 @@ class JsonSessionStore:
             except FileNotFoundError:
                 pass
 
-    def _read_all(self) -> list[dict[str, Any]]:
+    def _read_all(self, *, strict: bool = False) -> list[dict[str, Any]]:
         self.db_path.mkdir(parents=True, exist_ok=True)
         if not self.file_path.exists():
             self.file_path.write_text("[]", encoding="utf-8")
@@ -218,6 +218,8 @@ class JsonSessionStore:
             raise ValueError(f"Invalid JSON in session store: {self.file_path}") from exc
         if not isinstance(payload, list):
             raise ValueError(f"Session store payload must be a list: {self.file_path}")
+        if strict and any(not isinstance(item, dict) for item in payload):
+            raise ValueError("Session store contains a non-object record; cannot safely update it.")
         return [item for item in payload if isinstance(item, dict)]
 
     def _write_all(self, rows: list[dict[str, Any]]) -> None:
@@ -259,6 +261,48 @@ class JsonSessionStore:
 
                 self._write_all(rows)
                 return SessionRecord.from_dict(serialized)
+
+    def merge_session_metadata(
+        self, session_id: str, *, user_id: str | None, metadata: dict[str, Any],
+        create_only: bool = False, expected_metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Merge metadata or create a session without changing an existing owner.
+
+        Unlike unrestricted upsert, this operation checks the same user scope as
+        get_session while holding the writer lock. Duplicate IDs are rejected;
+        selecting one arbitrarily could overwrite a different user's record.
+        Startup callers can also require a new ID, or the previously read
+        values of specific metadata keys, to avoid replacing a concurrent edit.
+        """
+        with self._lock:
+            with self._file_lock():
+                rows = self._read_all(strict=True) if self.file_path.exists() else []
+                matching = [row for row in rows if row.get("session_id") == session_id]
+                if len(matching) > 1:
+                    raise ValueError("Multiple records have this session ID; cannot safely update it.")
+                if matching and not _session_user_matches(matching[0].get("user_id"), user_id):
+                    raise PermissionError("Session ID is unavailable to the current user.")
+                if create_only and matching:
+                    raise ValueError("Session ID was created while opening; retry.")
+                row = matching[0] if matching else None
+                prior = row.get("metadata") if row is not None else None
+                prior = prior if isinstance(prior, dict) else {}
+                if expected_metadata is not None and (
+                    row is None or any(prior.get(key) != value for key, value in expected_metadata.items())
+                ):
+                    raise ValueError("Session changed while opening; retry.")
+                patch = _json_safe(metadata)
+                if row is not None:
+                    if not patch:
+                        return
+                    row["metadata"] = {**prior, **patch}
+                    stamp = _utc_now_iso()
+                    if not row.get("created_at"):
+                        row["created_at"] = stamp
+                    row["updated_at"] = stamp
+                else:
+                    rows.append(SessionRecord(session_id=session_id, user_id=user_id, metadata=patch).to_dict())
+                self._write_all(rows)
 
 
 def _validate_sql_identifier(value: str) -> str:

@@ -249,13 +249,13 @@ def test_escape_cancels_codex_run(tmp_path: Path, fake_runner: FakeRunner) -> No
 def test_completed_turn_is_saved_off_the_ui_thread(tmp_path: Path, fake_runner: FakeRunner) -> None:
     state = _make_state(tmp_path)
     ui_thread_writes: list[str] = []
-    real_upsert = state.session_store.upsert_session
+    real_merge = state.session_store.merge_session_metadata
 
-    def tracking_upsert(record: Any) -> Any:
+    def tracking_merge(*args: Any, **kwargs: Any) -> None:
         ui_thread_writes.append(threading.current_thread().name)
-        return real_upsert(record)
+        real_merge(*args, **kwargs)
 
-    state.session_store.upsert_session = tracking_upsert  # type: ignore[method-assign]
+    state.session_store.merge_session_metadata = tracking_merge  # type: ignore[method-assign]
 
     async def scenario() -> None:
         app = MTPApp(state=state)

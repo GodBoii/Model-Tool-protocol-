@@ -24,6 +24,7 @@ from .tui_state import (
 )
 
 if TYPE_CHECKING:
+    from mtp import SessionRecord
     from mtp.simple_agent import MTPAgent
 
     from .tui_app import MTPApp
@@ -71,28 +72,34 @@ def snapshot_tui_session(state: TUIState) -> SessionSnapshot:
 
 def write_session_snapshot(snapshot: SessionSnapshot) -> None:
     """Merge ``snapshot`` into the stored session record. Safe off the UI thread."""
-    from mtp import SessionRecord
-    store = snapshot.store
-    existing = store.get_session(session_id=snapshot.session_id, user_id=snapshot.user_id)
-    metadata = dict(existing.metadata if existing else {})
-    metadata["tui"] = snapshot.tui_metadata
-    record = SessionRecord(
-        session_id=snapshot.session_id,
-        user_id=snapshot.user_id or (existing.user_id if existing else None),
-        metadata=metadata,
-        messages=list(existing.messages) if existing else [],
-        runs=list(existing.runs) if existing else [],
+    snapshot.store.merge_session_metadata(
+        snapshot.session_id,
+        user_id=snapshot.user_id,
+        metadata={"tui": snapshot.tui_metadata},
     )
-    # New records use SessionRecord's UTC defaults, not local display labels.
-    if existing is not None:
-        record.created_at = existing.created_at
-        record.updated_at = existing.updated_at
-    store.upsert_session(record)
 
 
 def save_tui_session(state: TUIState) -> None:
     """Persist current TUI state to the session store synchronously."""
     write_session_snapshot(snapshot_tui_session(state))
+
+
+def save_tui_startup_session(state: TUIState, existing: SessionRecord | None) -> None:
+    """Initialize or resume without clobbering a change made since lookup."""
+    snapshot = snapshot_tui_session(state)
+    prior = existing.metadata.get("tui") if existing else None
+    metadata = {"tui": snapshot.tui_metadata}
+    if isinstance(prior, dict):
+        # Last-viewed time isn't a state change. Keep the original update stamp
+        # and avoid rewriting the complete JSON file on an unchanged resume.
+        prior_values = {key: value for key, value in prior.items() if key != "updated_at"}
+        new_values = {key: value for key, value in snapshot.tui_metadata.items() if key != "updated_at"}
+        if prior_values == new_values:
+            metadata = {}
+    snapshot.store.merge_session_metadata(
+        snapshot.session_id, user_id=snapshot.user_id, metadata=metadata,
+        create_only=existing is None, expected_metadata={"tui": prior} if existing else None,
+    )
 
 
 def record_turn(

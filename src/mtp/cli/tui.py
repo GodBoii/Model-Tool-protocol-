@@ -25,7 +25,7 @@ from .tui_settings import (
     set_provider_api_key,
 )
 from .tui_state import TUIState, deserialize_transcript, new_session_id
-from .tui_workers import save_tui_session
+from .tui_workers import save_tui_session, save_tui_startup_session
 
 
 def _new_session_id() -> str:
@@ -209,6 +209,7 @@ def run_tui(args: Any) -> int:
         codex_session_id=None,
         codex_bin=detect_codex_bin(),
     )
+    existing = None
     if args.session_id:
         try:
             existing = _load_session_record(state, args.session_id)
@@ -217,8 +218,10 @@ def run_tui(args: Any) -> int:
             return 2
         if existing is not None:
             _load_session_into_state(state, existing)
+    # Claim or update the session under the store's ownership check before
+    # writing provider settings or starting the interactive UI.
+    save_tui_startup_session(state, existing)
     _ensure_initial_provider_model(state, model_override=args.openai_model if state.backend == "openai" else None)
-    save_tui_session(state)
 
     try:
         from .tui_app import MTPApp
